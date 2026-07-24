@@ -49,25 +49,27 @@ class TestMemoryConverter:
         assert mol.GetNumBonds() > 0
     
     def test_xyz_to_rdkit_mol_invalid_xyz(self):
-        """Test XYZ to RDKit Mol object conversion with invalid XYZ"""
+        """RDKit backend should raise for unknown elements; OB backend may pass."""
         # Skip test if Open Babel is not available
         if not self._is_openbabel_available():
             pytest.skip("Open Babel not available")
-        
+
         # Skip test if RDKit is not available
         if not self._is_rdkit_available():
             pytest.skip("RDKit not available")
-        
+
         invalid_xyz = """2
 Invalid molecule
 X    0.000000    0.000000    0.000000
 Y    1.000000    0.000000    0.000000
 """
-        
-        # Should not raise an exception, but might return None
-        mol = MemoryConverter.xyz_to_rdkit_mol(invalid_xyz)
-        # The behavior depends on Open Babel and RDKit versions
-        # Either it returns None or creates a molecule with unknown atoms
+
+        # RDKit backend: should raise (unknown element)
+        with pytest.raises(ValueError):
+            MemoryConverter.xyz_to_rdkit_mol(invalid_xyz, backend="rdkit")
+
+        # OB backend: may pass with unknown atoms (legacy behaviour)
+        mol = MemoryConverter.xyz_to_rdkit_mol(invalid_xyz, backend="openbabel")
         assert mol is None or mol.GetNumAtoms() == 2
     
     def test_xyz_to_bond_order_matrix(self, test_xyz_string):
@@ -280,10 +282,15 @@ X    0.000000    0.000000    0.000000
         assert key == "QUSNBJAOOMFDIB-UHFFFAOYSA-O"
 
     def test_xyz_to_smiles_string_cation(self, cation_data):
-        """Cation SMILES is canonical and exactly [NH3+]."""
+        """Cation SMILES represents [NH3+] (canonicalisation may differ by backend)."""
         xyz, charges = cation_data
         smiles = MemoryConverter.xyz_to_smiles_string(xyz, formal_charges=charges)
-        assert smiles == "CC[NH3+]"
+        mol = Chem.MolFromSmiles(smiles)
+        assert mol is not None
+        assert Chem.GetFormalCharge(mol) == 1
+        # Verify via InChI that it is the right molecule
+        inchi = Chem.MolToInchi(mol)
+        assert inchi == "InChI=1S/C2H7N/c1-2-3/h2-3H2,1H3/p+1"
 
     def test_xyz_to_rdkit_mol_cation(self, cation_data):
         xyz, charges = cation_data
@@ -315,7 +322,11 @@ X    0.000000    0.000000    0.000000
     def test_xyz_to_smiles_string_anion(self, anion_data):
         xyz, charges = anion_data
         smiles = MemoryConverter.xyz_to_smiles_string(xyz, formal_charges=charges)
-        assert smiles == "[O-]CC"
+        mol = Chem.MolFromSmiles(smiles)
+        assert mol is not None
+        assert Chem.GetFormalCharge(mol) == -1
+        inchi = Chem.MolToInchi(mol)
+        assert inchi == "InChI=1S/C2H5O/c1-2-3/h2H2,1H3/q-1"
 
     def test_xyz_to_rdkit_mol_anion(self, anion_data):
         xyz, charges = anion_data
@@ -423,7 +434,9 @@ X    0.000000    0.000000    0.000000
     def test_total_charge_smiles_cation(self, cation_data):
         xyz, _ = cation_data
         smiles = MemoryConverter.xyz_to_smiles_string(xyz, total_charge=1)
-        assert smiles == "CC[NH3+]"
+        mol = Chem.MolFromSmiles(smiles)
+        assert mol is not None
+        assert Chem.GetFormalCharge(mol) == 1
 
     def test_total_charge_rdkit_mol_cation(self, cation_data):
         xyz, _ = cation_data
@@ -486,6 +499,158 @@ X    0.000000    0.000000    0.000000
         MemoryConverter.xyz_to_sdf_string(test_xyz_string)
         MemoryConverter.xyz_to_pdb_string(test_xyz_string)
         MemoryConverter.xyz_to_mol2_string(test_xyz_string)
+
+    # ------------------------------------------------------------------
+    # Group F: backend parameter
+    # ------------------------------------------------------------------
+    def test_backend_inchi_consistency_neutral(self, test_xyz_string):
+        """Both backends must produce the same InChI for the same XYZ input."""
+        if not self._is_openbabel_available() or not self._is_rdkit_available():
+            pytest.skip("Open Babel or RDKit not available")
+        inchi_rdkit = MemoryConverter.xyz_to_inchi_string(test_xyz_string, backend="rdkit")
+        inchi_ob = MemoryConverter.xyz_to_inchi_string(test_xyz_string, backend="openbabel")
+        assert inchi_rdkit == inchi_ob
+
+    def test_backend_inchi_consistency_cation(self, cation_data):
+        xyz, charges = cation_data
+        inchi_rdkit = MemoryConverter.xyz_to_inchi_string(
+            xyz, formal_charges=charges, backend="rdkit"
+        )
+        inchi_ob = MemoryConverter.xyz_to_inchi_string(
+            xyz, formal_charges=charges, backend="openbabel"
+        )
+        assert inchi_rdkit == inchi_ob
+
+    def test_backend_inchi_consistency_anion(self, anion_data):
+        xyz, charges = anion_data
+        inchi_rdkit = MemoryConverter.xyz_to_inchi_string(
+            xyz, formal_charges=charges, backend="rdkit"
+        )
+        inchi_ob = MemoryConverter.xyz_to_inchi_string(
+            xyz, formal_charges=charges, backend="openbabel"
+        )
+        assert inchi_rdkit == inchi_ob
+
+    def test_backend_bond_order_matrix_consistency(self, test_xyz_string):
+        """Both backends must agree on connectivity (same non-zero pattern).
+        Exact bond orders may differ for aromatic bonds (OB encodes as 5,
+        RDKit as 1)."""
+        if not self._is_openbabel_available() or not self._is_rdkit_available():
+            pytest.skip("Open Babel or RDKit not available")
+        bom_rdkit = MemoryConverter.xyz_to_bond_order_matrix(test_xyz_string, backend="rdkit")
+        bom_ob = MemoryConverter.xyz_to_bond_order_matrix(test_xyz_string, backend="openbabel")
+        assert bom_rdkit.shape == bom_ob.shape
+        # Same connectivity: bonds exist in the same positions
+        assert np.array_equal(bom_rdkit > 0, bom_ob > 0)
+
+    def test_invalid_backend_raises(self):
+        with pytest.raises(ValueError, match="Unknown backend"):
+            MemoryConverter.xyz_to_smiles_string(
+                "3\n\nO  0  0  0\nH  0  0  1\nH  0  1  0\n", backend="invalid"
+            )
+
+    def test_backend_rdkit_mol_shortcircuit(self, cation_data):
+        """xyz_to_rdkit_mol(backend='rdkit') returns directly from DetermineBonds."""
+        xyz, charges = cation_data
+        mol = MemoryConverter.xyz_to_rdkit_mol(xyz, formal_charges=charges, backend="rdkit")
+        assert mol is not None
+        assert Chem.GetFormalCharge(mol) == 1
+
+    # ------------------------------------------------------------------
+    # Group G: chirality preservation (embedChiral=True)
+    # ------------------------------------------------------------------
+    @pytest.fixture
+    def chiral_xyz(self):
+        """L-alanine XYZ from chiral SMILES, fixed-seed embedding."""
+        if not self._is_openbabel_available() or not self._is_rdkit_available():
+            pytest.skip("Open Babel or RDKit not available")
+        mol = Chem.AddHs(Chem.MolFromSmiles("C[C@@H](N)C(=O)O"))
+        AllChem.EmbedMolecule(mol, randomSeed=42)
+        AllChem.MMFFOptimizeMolecule(mol)
+        return Chem.MolToXYZBlock(mol)
+
+    def test_backend_chirality_smiles_has_marker(self, chiral_xyz):
+        """RDKit backend must include @@ or @ marker for a chiral molecule."""
+        smiles = MemoryConverter.xyz_to_smiles_string(chiral_xyz, backend="rdkit")
+        assert "@" in smiles, f"Expected chiral marker in SMILES, got: {smiles}"
+
+    def test_backend_chirality_inchi_has_chiral_layer(self, chiral_xyz):
+        """InChI from RDKit backend must carry the chiral layer (/t.../m...)."""
+        inchi = MemoryConverter.xyz_to_inchi_string(chiral_xyz, backend="rdkit")
+        assert "/t" in inchi, f"Expected chiral layer /t in InChI, got: {inchi}"
+        assert "/m" in inchi, f"Expected stereo layer /m in InChI, got: {inchi}"
+
+    def test_backend_chirality_roundtrip(self, chiral_xyz):
+        """SMILES→Mol→InChI round-trip via RDKit must be chemically consistent."""
+        smiles = MemoryConverter.xyz_to_smiles_string(chiral_xyz, backend="rdkit")
+        mol = Chem.MolFromSmiles(smiles)
+        assert mol is not None
+        # Round-trip InChI should match direct InChI
+        inchi_direct = MemoryConverter.xyz_to_inchi_string(chiral_xyz, backend="rdkit")
+        inchi_roundtrip = Chem.MolToInchi(mol)
+        assert inchi_direct == inchi_roundtrip
+
+    def test_backend_chirality_both_backends_inchi_consistent(self, chiral_xyz):
+        """Both backends must agree on InChI (including chiral layer)."""
+        inchi_rdkit = MemoryConverter.xyz_to_inchi_string(chiral_xyz, backend="rdkit")
+        inchi_ob = MemoryConverter.xyz_to_inchi_string(chiral_xyz, backend="openbabel")
+        assert inchi_rdkit == inchi_ob, (
+            f"Chiral InChI mismatch:\n  rdkit:     {inchi_rdkit}\n  openbabel: {inchi_ob}"
+        )
+
+    def test_backend_pdb_mol2_cif_roundtrip(self, cation_data):
+        """PDB/MOL2/CIF → InChI round-trip must match across backends."""
+        from openbabel import pybel, openbabel
+
+        xyz, charges = cation_data
+        for fmt in ["pdb", "mol2", "cif"]:
+            method = getattr(MemoryConverter, f"xyz_to_{fmt}_string")
+            fmt_rdkit = method(xyz, formal_charges=charges, backend="rdkit")
+            fmt_ob = method(xyz, formal_charges=charges, backend="openbabel")
+            mol_rdkit = pybel.readstring(fmt, fmt_rdkit)
+            mol_ob = pybel.readstring(fmt, fmt_ob)
+            ob_conv = openbabel.OBConversion()
+            ob_conv.SetOutFormat("inchi")
+            inchi_rdkit = ob_conv.WriteString(mol_rdkit.OBMol).strip()
+            inchi_ob = ob_conv.WriteString(mol_ob.OBMol).strip()
+            assert inchi_rdkit == inchi_ob, f"{fmt} round-trip InChI mismatch"
+
+    # ------------------------------------------------------------------
+    # Group H: canonical=False, fixed_h + RDKit, SDF format
+    # ------------------------------------------------------------------
+    def test_smiles_non_canonical(self, cation_data):
+        """canonical=False SMILES must be valid and chemically equivalent."""
+        xyz, charges = cation_data
+        smiles_canon = MemoryConverter.xyz_to_smiles_string(
+            xyz, formal_charges=charges, canonical=True
+        )
+        smiles_noncanon = MemoryConverter.xyz_to_smiles_string(
+            xyz, formal_charges=charges, canonical=False
+        )
+        assert Chem.MolFromSmiles(smiles_canon) is not None
+        assert Chem.MolFromSmiles(smiles_noncanon) is not None
+        assert Chem.MolToInchi(Chem.MolFromSmiles(smiles_canon)) == Chem.MolToInchi(
+            Chem.MolFromSmiles(smiles_noncanon)
+        )
+
+    def test_backend_fixed_h_rdkit(self, cation_data):
+        """fixed_h=True with RDKit backend must produce InChI=1/ prefix."""
+        xyz, charges = cation_data
+        inchi = MemoryConverter.xyz_to_inchi_string(
+            xyz, formal_charges=charges, backend="rdkit", fixed_h=True
+        )
+        assert inchi.startswith("InChI=1/")
+
+    def test_sdf_rdkit_backend_format(self, test_xyz_string):
+        """RDKit backend SDF must end with $$$$ and be readable as SDF."""
+        if not self._is_openbabel_available() or not self._is_rdkit_available():
+            pytest.skip("Open Babel or RDKit not available")
+        sdf = MemoryConverter.xyz_to_sdf_string(test_xyz_string, backend="rdkit")
+        assert sdf.rstrip().endswith("$$$$")
+        assert Chem.MolFromMolBlock(sdf, sanitize=True, removeHs=False) is not None
+        from openbabel import pybel
+        mol = pybel.readstring("sdf", sdf)
+        assert mol.OBMol.NumAtoms() > 0
 
     def _is_openbabel_available(self):
         """Check if Open Babel Python bindings are available"""

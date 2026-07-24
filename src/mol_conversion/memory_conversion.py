@@ -53,6 +53,8 @@ class MemoryConverter:
         n_atoms = int(lines[0].strip())
         first_frame = "\n".join(lines[: n_atoms + 2]) + "\n"
         mol = Chem.MolFromXYZBlock(first_frame)
+        if mol is None:
+            raise ValueError("RDKit could not parse the XYZ block (invalid element or format)")
         rdDetermineBonds.DetermineBonds(mol, charge=total_charge, embedChiral=False)
         return {
             a.GetIdx(): a.GetFormalCharge()
@@ -101,17 +103,110 @@ class MemoryConverter:
             obmol.SetTotalCharge(sum(formal_charges.values()))
         return mol
 
+    @staticmethod
+    def _xyz_to_rdkit_mol(
+        xyz_str: str,
+        formal_charges: dict[int, int] | None = None,
+        total_charge: int | None = None,
+    ) -> Chem.Mol:
+        """
+        Parse an XYZ string into an RDKit ``Chem.Mol``, determining bond
+        orders via ``rdDetermineBonds.DetermineBonds``.
+
+        This is the RDKit-backend counterpart of ``_xyz_to_pybel_mol``.
+        Bond orders, formal charges, and stereochemistry are all inferred
+        jointly from the 3-D geometry.
+
+        ``embedChiral=True`` (the ``DetermineBonds`` default) is used so
+        that chiral centres and E/Z stereochemistry are assigned from the
+        3-D coordinates and ``SanitizeMol`` is run.  This means SMILES
+        will carry ``@`` / ``@@`` markers and InChI will include the
+        chiral layer when the geometry supports it.
+
+        Args:
+            xyz_str: XYZ format molecular structure string. Multi-frame XYZ
+                trajectories are accepted; only the first frame is used.
+            formal_charges: Optional dict mapping 0-based atom index to
+                formal charge. When provided these *override* the charges
+                inferred by ``DetermineBonds`` — the total is still passed
+                as the ``charge`` constraint so bond orders are determined
+                under the correct total charge.
+            total_charge: Optional molecule-level total charge. Passed as
+                the ``charge`` constraint to ``DetermineBonds``. When given
+                together with ``formal_charges``, the two must agree.
+
+        Returns:
+            RDKit ``Chem.Mol`` with bond orders, formal charges, and
+            stereochemistry set, ready for downstream use.
+
+        Raises:
+            ValueError: if ``total_charge`` and ``sum(formal_charges)``
+                both provided but contradict each other.
+        """
+        if formal_charges is not None and total_charge is not None:
+            observed = sum(formal_charges.values())
+            if observed != total_charge:
+                raise ValueError(
+                    f"total_charge={total_charge} contradicts "
+                    f"sum(formal_charges)={observed}"
+                )
+
+        # Determine the charge constraint for DetermineBonds
+        if total_charge is not None:
+            charge = total_charge
+        elif formal_charges is not None:
+            charge = sum(formal_charges.values())
+        else:
+            charge = 0
+
+        # Extract first frame only (same contract as _xyz_to_pybel_mol)
+        lines = xyz_str.splitlines()
+        n_atoms = int(lines[0].strip())
+        first_frame = "\n".join(lines[: n_atoms + 2]) + "\n"
+
+        mol = Chem.MolFromXYZBlock(first_frame)
+        if mol is None:
+            raise ValueError("RDKit could not parse the XYZ block (invalid element or format)")
+        rdDetermineBonds.DetermineBonds(mol, charge=charge)
+
+        # Override with user-specified formal charges if provided
+        if formal_charges is not None:
+            for atom in mol.GetAtoms():
+                atom.SetFormalCharge(0)
+            for idx, fc in formal_charges.items():
+                mol.GetAtomWithIdx(idx).SetFormalCharge(fc)
+
+        return mol
+
+    @staticmethod
+    def _rdkit_mol_to_pybel_mol(rdkit_mol: Chem.Mol) -> pybel.Molecule:
+        """
+        Convert an RDKit ``Chem.Mol`` to a ``pybel.Molecule`` via MOL-block
+        round-trip.
+
+        This is used when the RDKit backend has performed bond perception
+        but the target format requires Open Babel's writer (PDB, MOL2,
+        CIF — formats RDKit cannot write natively).
+        """
+        molblock = Chem.MolToMolBlock(rdkit_mol)
+        return pybel.readstring("mol", molblock)
+
     # ------------------------------------------------------------------
     # XYZ -> other formats
     # XYZ does not carry charge information; pass either ``total_charge``
     # (to let RDKit's xyz2mol infer the per-atom assignment) or
     # ``formal_charges`` (to specify it explicitly) for charged molecules.
+    #
+    # ``backend`` controls the bond-perception engine:
+    #   "rdkit"     – ``rdDetermineBonds.DetermineBonds`` (default; charge-aware)
+    #   "openbabel" – Open Babel distance heuristics
     # ------------------------------------------------------------------
     @staticmethod
     def xyz_to_mol_string(
         xyz_str: str,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
     ) -> str:
         """
         Convert XYZ format string to MOL block string (memory-to-memory).
@@ -123,16 +218,28 @@ class MemoryConverter:
                 emitted in the MOL block.
             total_charge: Optional molecule total charge; when given alone,
                 per-atom charges are inferred via RDKit's xyz2mol. See
-                ``_xyz_to_pybel_mol`` for the full semantics.
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``. The RDKit backend writes the MOL block
+                directly via ``Chem.MolToMolBlock``; the Open Babel
+                backend writes it via ``pybel.Molecule.write("mol")``.
         """
-        mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
-        return mol.write("mol")
+        if backend == "rdkit":
+            mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            return Chem.MolToMolBlock(mol)
+        elif backend == "openbabel":
+            mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+            return mol.write("mol")
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
 
     @staticmethod
     def xyz_to_rdkit_mol(
         xyz_str: str,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
     ) -> Chem.Mol:
         """
         Convert XYZ string to RDKit Mol object (memory-only, no file I/O).
@@ -140,45 +247,75 @@ class MemoryConverter:
         Args:
             xyz_str: XYZ format molecular structure string.
             formal_charges: Optional 0-based atom-index -> charge dict.
-                When provided, charges are baked into the intermediate MOL
-                block as ``M CHG`` lines, and RDKit reads them natively
-                during sanitization.
+                When provided, charges override those inferred by the
+                backend's bond-perception step.
             total_charge: Optional molecule total charge; see
-                ``_xyz_to_pybel_mol`` for the full semantics.
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``. With ``"rdkit"`` the method short-circuits:
+                the RDKit mol from ``DetermineBonds`` is returned directly
+                instead of going through an XYZ → MOL block → RDKit
+                round-trip.
         """
-        molblock = MemoryConverter.xyz_to_mol_string(xyz_str, formal_charges, total_charge)
-        return MemoryConverter.molblock_to_rdkit_mol(molblock)
+        if backend == "rdkit":
+            return MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+        elif backend == "openbabel":
+            molblock = MemoryConverter.xyz_to_mol_string(
+                xyz_str, formal_charges, total_charge, backend="openbabel"
+            )
+            return MemoryConverter.molblock_to_rdkit_mol(molblock)
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
 
     @staticmethod
     def xyz_to_bond_order_matrix(
         xyz_str: str,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
     ) -> np.ndarray:
         """
-        Build bond order matrix from XYZ string using Open Babel.
+        Build bond order matrix from XYZ string.
 
         Args:
             xyz_str: XYZ format molecular structure string.
             formal_charges: Optional 0-based atom-index -> charge dict.
-                Affects Open Babel's perceived bond orders for charged
-                atoms (e.g. distinguishing ``[NH3+]`` from radical ``NH3``).
+                Affects perceived bond orders for charged atoms
+                (e.g. distinguishing ``[NH3+]`` from radical ``NH3``).
             total_charge: Optional molecule total charge; see
-                ``_xyz_to_pybel_mol`` for the full semantics.
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``.
 
         Returns:
             np.ndarray of shape ``(n_atoms, n_atoms)`` with integer bond orders.
         """
-        ob_mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge).OBMol
-        n_atoms = ob_mol.NumAtoms()
-        bond_matrix = np.zeros((n_atoms, n_atoms), dtype=int)
-        for ob_bond in openbabel.OBMolBondIter(ob_mol):
-            i = ob_bond.GetBeginAtomIdx() - 1  # OB index starts from 1
-            j = ob_bond.GetEndAtomIdx() - 1
-            bo = ob_bond.GetBondOrder()
-            bond_matrix[i, j] = bo
-            bond_matrix[j, i] = bo
-        return bond_matrix
+        if backend == "rdkit":
+            mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            n_atoms = mol.GetNumAtoms()
+            bond_matrix = np.zeros((n_atoms, n_atoms), dtype=int)
+            for bond in mol.GetBonds():
+                i = bond.GetBeginAtomIdx()
+                j = bond.GetEndAtomIdx()
+                bo = int(bond.GetBondTypeAsDouble())
+                bond_matrix[i, j] = bo
+                bond_matrix[j, i] = bo
+            return bond_matrix
+        elif backend == "openbabel":
+            ob_mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge).OBMol
+            n_atoms = ob_mol.NumAtoms()
+            bond_matrix = np.zeros((n_atoms, n_atoms), dtype=int)
+            for ob_bond in openbabel.OBMolBondIter(ob_mol):
+                i = ob_bond.GetBeginAtomIdx() - 1  # OB index starts from 1
+                j = ob_bond.GetEndAtomIdx() - 1
+                bo = ob_bond.GetBondOrder()
+                bond_matrix[i, j] = bo
+                bond_matrix[j, i] = bo
+            return bond_matrix
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
 
     @staticmethod
     def xyz_to_inchi_string(
@@ -186,6 +323,7 @@ class MemoryConverter:
         fixed_h: bool = False,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
     ) -> str:
         """
         Convert XYZ string to InChI format (memory conversion).
@@ -197,15 +335,27 @@ class MemoryConverter:
                 Required to obtain a correct InChI for charged molecules
                 since XYZ alone does not carry charge information.
             total_charge: Optional molecule total charge; see
-                ``_xyz_to_pybel_mol`` for the full semantics.
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``. The RDKit backend writes InChI directly
+                via ``Chem.MolToInchi``; the Open Babel backend uses
+                ``OBConversion``.
         """
-        mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
-        ob_conv = openbabel.OBConversion()
-        ob_conv.SetOutFormat("inchi")
-        ob_conv.AddOption("readconformer", openbabel.OBConversion.INOPTIONS)
-        if fixed_h:
-            ob_conv.AddOption("F", openbabel.OBConversion.OUTOPTIONS)
-        return ob_conv.WriteString(mol.OBMol).strip()
+        if backend == "rdkit":
+            mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            options = "-FixedH" if fixed_h else ""
+            return Chem.MolToInchi(mol, options=options).strip()
+        elif backend == "openbabel":
+            mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+            ob_conv = openbabel.OBConversion()
+            ob_conv.SetOutFormat("inchi")
+            ob_conv.AddOption("readconformer", openbabel.OBConversion.INOPTIONS)
+            if fixed_h:
+                ob_conv.AddOption("F", openbabel.OBConversion.OUTOPTIONS)
+            return ob_conv.WriteString(mol.OBMol).strip()
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
 
     @staticmethod
     def xyz_to_inchikey_string(
@@ -213,6 +363,7 @@ class MemoryConverter:
         fixed_h: bool = False,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
     ) -> str:
         """
         Convert XYZ string to InChIKey format.
@@ -226,24 +377,38 @@ class MemoryConverter:
             fixed_h: Whether to derive the key from a fixed-H InChI.
             formal_charges: Optional 0-based atom-index -> charge dict.
             total_charge: Optional molecule total charge; see
-                ``_xyz_to_pybel_mol`` for the full semantics.
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``. The RDKit backend computes InChIKey
+                directly from the InChI produced by ``Chem.MolToInchi``.
         """
-        mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
-        ob_conv = openbabel.OBConversion()
-        ob_conv.SetOutFormat("inchikey")
-        ob_conv.AddOption("readconformer", openbabel.OBConversion.INOPTIONS)
-        if fixed_h:
-            ob_conv.AddOption("F", openbabel.OBConversion.OUTOPTIONS)
-        return ob_conv.WriteString(mol.OBMol).strip()
+        if backend == "rdkit":
+            mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            options = "-FixedH" if fixed_h else ""
+            inchi = Chem.MolToInchi(mol, options=options)
+            return Chem.InchiToInchiKey(inchi).strip()
+        elif backend == "openbabel":
+            mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+            ob_conv = openbabel.OBConversion()
+            ob_conv.SetOutFormat("inchikey")
+            ob_conv.AddOption("readconformer", openbabel.OBConversion.INOPTIONS)
+            if fixed_h:
+                ob_conv.AddOption("F", openbabel.OBConversion.OUTOPTIONS)
+            return ob_conv.WriteString(mol.OBMol).strip()
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
 
     @staticmethod
     def xyz_to_smiles_string(
         xyz_str: str,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
+        canonical: bool = True,
     ) -> str:
         """
-        Convert XYZ string to canonical SMILES.
+        Convert XYZ string to SMILES.
 
         Args:
             xyz_str: XYZ format molecular structure string.
@@ -251,31 +416,83 @@ class MemoryConverter:
                 Required to produce charge-aware SMILES (e.g. ``[NH3+]``)
                 for charged molecules.
             total_charge: Optional molecule total charge; see
-                ``_xyz_to_pybel_mol`` for the full semantics.
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``. The RDKit backend generates SMILES via
+                ``Chem.MolToSmiles``; the Open Babel backend uses
+                ``pybel.Molecule.write``. Note that the two backends
+                use different canonicalisation algorithms, so SMILES for
+                the same molecule may differ in atom ordering.
+            canonical: Whether to produce a canonical SMILES (default
+                ``True``). When ``False`` the atom ordering reflects the
+                input rather than a canonical ranking.
         """
-        mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
-        # mol.write("can") returns "<canonical_smiles>\t<title>\n";
-        # split()[0] robustly extracts the SMILES regardless of the title.
-        return mol.write("can").split()[0]
+        if backend == "rdkit":
+            mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            mol = Chem.RemoveHs(mol, sanitize=False)
+            return Chem.MolToSmiles(mol, canonical=canonical)
+        elif backend == "openbabel":
+            mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+            fmt = "can" if canonical else "smi"
+            return mol.write(fmt).split()[0]
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
 
     @staticmethod
     def xyz_to_sdf_string(
         xyz_str: str,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
     ) -> str:
-        """Convert XYZ string to SDF format string."""
-        mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
-        return mol.write("sdf")
+        """
+        Convert XYZ string to SDF format string.
+
+        Args:
+            xyz_str: XYZ format molecular structure string.
+            formal_charges: Optional 0-based atom-index -> charge dict.
+            total_charge: Optional molecule total charge; see
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``.
+        """
+        if backend == "rdkit":
+            mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            return Chem.MolToMolBlock(mol) + "$$$$\n"
+        elif backend == "openbabel":
+            mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+            return mol.write("sdf")
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
 
     @staticmethod
     def xyz_to_pdb_string(
         xyz_str: str,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
     ) -> str:
-        """Convert XYZ string to PDB format string."""
-        mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+        """
+        Convert XYZ string to PDB format string.
+
+        Args:
+            xyz_str: XYZ format molecular structure string.
+            formal_charges: Optional 0-based atom-index -> charge dict.
+            total_charge: Optional molecule total charge; see
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``.
+        """
+        if backend == "rdkit":
+            rdkit_mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            mol = MemoryConverter._rdkit_mol_to_pybel_mol(rdkit_mol)
+        elif backend == "openbabel":
+            mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
         return mol.write("pdb")
 
     @staticmethod
@@ -283,15 +500,55 @@ class MemoryConverter:
         xyz_str: str,
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        backend: str = "rdkit",
     ) -> str:
-        """Convert XYZ string to MOL2 format string."""
-        mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+        """
+        Convert XYZ string to MOL2 format string.
+
+        Args:
+            xyz_str: XYZ format molecular structure string.
+            formal_charges: Optional 0-based atom-index -> charge dict.
+            total_charge: Optional molecule total charge; see
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``.
+        """
+        if backend == "rdkit":
+            rdkit_mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            mol = MemoryConverter._rdkit_mol_to_pybel_mol(rdkit_mol)
+        elif backend == "openbabel":
+            mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
         return mol.write("mol2")
 
     @staticmethod
-    def xyz_to_cif_string(xyz_str: str) -> str:
-        """Convert XYZ string to CIF format string."""
-        mol = pybel.readstring("xyz", xyz_str)
+    def xyz_to_cif_string(
+        xyz_str: str,
+        formal_charges: dict[int, int] | None = None,
+        total_charge: int | None = None,
+        backend: str = "rdkit",
+    ) -> str:
+        """
+        Convert XYZ string to CIF format string.
+
+        Args:
+            xyz_str: XYZ format molecular structure string.
+            formal_charges: Optional 0-based atom-index -> charge dict.
+            total_charge: Optional molecule total charge; see
+                ``_xyz_to_pybel_mol`` and ``_xyz_to_rdkit_mol`` for the
+                full semantics.
+            backend: Bond-perception engine — ``"rdkit"`` (default) or
+                ``"openbabel"``.
+        """
+        if backend == "rdkit":
+            rdkit_mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
+            mol = MemoryConverter._rdkit_mol_to_pybel_mol(rdkit_mol)
+        elif backend == "openbabel":
+            mol = MemoryConverter._xyz_to_pybel_mol(xyz_str, formal_charges, total_charge)
+        else:
+            raise ValueError(f"Unknown backend: {backend!r}, expected 'rdkit' or 'openbabel'")
         return mol.write("cif")
 
     # ------------------------------------------------------------------

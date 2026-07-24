@@ -42,8 +42,8 @@ class TestIntegration:
         with open(test_xyz_file, 'r') as f:
             xyz_content = f.read()
         
-        memory_inchi = MemoryConverter.xyz_to_inchi_string(xyz_content)
-        memory_smiles = MemoryConverter.xyz_to_smiles_string(xyz_content)
+        memory_inchi = MemoryConverter.xyz_to_inchi_string(xyz_content, backend="openbabel")
+        memory_smiles = MemoryConverter.xyz_to_smiles_string(xyz_content, backend="openbabel")
         
         # Results should be consistent
         assert file_inchi == memory_inchi

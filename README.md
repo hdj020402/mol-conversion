@@ -5,7 +5,7 @@ A comprehensive Python package for molecular structure format conversion, focusi
 ## Features
 
 - **File-to-file conversion** using Open Babel subprocess
-- **Memory-to-memory conversion** using Open Babel Python API
+- **Memory-to-memory conversion** with dual bond-perception backends
 - **GCN-based molecular encoding** with three levels of complexity
 - **Molecular coordinate standardization**
 - **Multi-frame XYZ string parsing**
@@ -31,7 +31,7 @@ pip install -e .
 
 The package uses a modern `src` layout with lazy loading:
 
-```
+```text
 src/mol_conversion/
 ├── __init__.py          # Package entry point with lazy loading
 ├── file_conversion.py   # File-to-file conversions
@@ -73,7 +73,44 @@ C      1.326816     0.000000     0.469020
 mol_string = MemoryConverter.xyz_to_mol_string(xyz_string)
 inchi = MemoryConverter.xyz_to_inchi_string(xyz_string)
 bond_matrix = MemoryConverter.xyz_to_bond_order_matrix(xyz_string)
+
+# Choose bond-perception backend (default: "rdkit")
+smiles_rdkit = MemoryConverter.xyz_to_smiles_string(xyz_string, backend="rdkit")
+smiles_ob    = MemoryConverter.xyz_to_smiles_string(xyz_string, backend="openbabel")
+
+# Non-canonical SMILES (follows input atom ordering)
+smiles = MemoryConverter.xyz_to_smiles_string(xyz_string, canonical=False)
+
+# Handle charged molecules
+charged_xyz = """5
+NH4+
+N   0.0000   0.0000   0.0000
+H   0.6349   0.6349   0.6349
+H  -0.6349  -0.6349   0.6349
+H  -0.6349   0.6349  -0.6349
+H   0.6349  -0.6349  -0.6349
+"""
+# Let RDKit infer per-atom charges from total charge
+smiles = MemoryConverter.xyz_to_smiles_string(charged_xyz, total_charge=1)
+# => "[NH4+]"
+
+# Or specify per-atom charges explicitly
+smiles = MemoryConverter.xyz_to_smiles_string(charged_xyz, formal_charges={0: 1})
+# => "[NH4+]"
 ```
+
+#### Backend Selection
+
+All `xyz_to_*` methods accept a `backend` parameter:
+
+| Backend | Algorithm | Best for |
+| ------- | --------- | -------- |
+| `"rdkit"` (default) | xyz2mol — charge-aware constraint optimisation | Charged molecules, stereochemistry, reliable valence |
+| `"openbabel"` | Distance heuristics (covalent radii) | Speed, exotic elements, legacy compatibility |
+
+Both backends should produce the same InChI for neutral molecules.
+For details on how the algorithms differ, see
+[docs/backend_comparison.md](docs/backend_comparison.md).
 
 ### GCN Encoding
 
@@ -142,18 +179,21 @@ Static methods for file-to-file conversions:
 
 ### MemoryConverter Class
 
-Static methods for memory-to-memory conversions:
+Static methods for memory-to-memory conversions.  All `xyz_to_*` methods accept
+optional ``formal_charges``, ``total_charge``, and ``backend`` (``"rdkit"`` or
+``"openbabel"``) keyword arguments.  ``xyz_to_smiles_string`` additionally
+accepts ``canonical`` (default ``True``).
 
-- `xyz_to_mol_string(xyz_string)` - Convert XYZ to MOL string
-- `xyz_to_rdkit_mol(xyz_string)` - Convert XYZ to RDKit Mol object
-- `xyz_to_bond_order_matrix(xyz_string)` - Generate bond order matrix
-- `xyz_to_inchi_string(xyz_string)` - Convert XYZ to InChI string
-- `xyz_to_inchikey_string(xyz_string)` - Convert XYZ to InChIKey string
-- `xyz_to_smiles_string(xyz_string)` - Convert XYZ to SMILES string
-- `xyz_to_sdf_string(xyz_string)` - Convert XYZ to SDF string
-- `xyz_to_pdb_string(xyz_string)` - Convert XYZ to PDB string
-- `xyz_to_mol2_string(xyz_string)` - Convert XYZ to MOL2 string
-- `xyz_to_cif_string(xyz_string)` - Convert XYZ to CIF string
+- `xyz_to_mol_string(xyz_string, ...)` - Convert XYZ to MOL string
+- `xyz_to_rdkit_mol(xyz_string, ...)` - Convert XYZ to RDKit Mol object
+- `xyz_to_bond_order_matrix(xyz_string, ...)` - Generate bond order matrix
+- `xyz_to_inchi_string(xyz_string, ...)` - Convert XYZ to InChI string
+- `xyz_to_inchikey_string(xyz_string, ...)` - Convert XYZ to InChIKey string
+- `xyz_to_smiles_string(xyz_string, ...)` - Convert XYZ to SMILES string
+- `xyz_to_sdf_string(xyz_string, ...)` - Convert XYZ to SDF string
+- `xyz_to_pdb_string(xyz_string, ...)` - Convert XYZ to PDB string
+- `xyz_to_mol2_string(xyz_string, ...)` - Convert XYZ to MOL2 string
+- `xyz_to_cif_string(xyz_string, ...)` - Convert XYZ to CIF string
 
 ### GCNEncoder Class
 
@@ -219,7 +259,7 @@ pytest tests/test_integration.py
 
 ## Project Structure
 
-```
+```text
 mol_conversion/
 ├── src/mol_conversion/          # Source code
 ├── tests/                       # Test suite
@@ -239,7 +279,17 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## Changelog
 
+### v0.3.0
+
+- Add dual bond-perception backends: RDKit xyz2mol (default) and Open Babel
+- `backend` parameter on all `xyz_to_*` methods
+- `canonical` parameter on `xyz_to_smiles_string`
+- RDKit backend writes InChI directly via `MolToInchi`
+- Chirality preserved via `embedChiral=True` in RDKit backend
+- `xyz_to_cif_string` now supports `formal_charges` / `total_charge`
+
 ### v0.1.0
+
 - Initial release with core conversion functionality
 - GCN encoding support
 - Multi-frame XYZ processing
