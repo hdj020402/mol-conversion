@@ -1,7 +1,10 @@
+import logging
 import numpy as np
 from openbabel import pybel, openbabel
 from rdkit import Chem
 from rdkit.Chem import rdDetermineBonds
+
+logger = logging.getLogger("mol_conversion")
 
 __all__ = ["MemoryConverter"]
 
@@ -93,6 +96,11 @@ class MemoryConverter:
                     f"sum(formal_charges)={observed}"
                 )
         elif formal_charges is None and total_charge is not None:
+            logger.info(
+                "Open Babel backend with total_charge=%d: "
+                "per-atom formal charges will be inferred via RDKit internally",
+                total_charge,
+            )
             formal_charges = MemoryConverter._infer_formal_charges(xyz_str, total_charge)
 
         mol = pybel.readstring("xyz", xyz_str)
@@ -487,6 +495,7 @@ class MemoryConverter:
                 ``"openbabel"``.
         """
         if backend == "rdkit":
+            logger.info("PDB output: bonds determined by RDKit, format written via Open Babel")
             rdkit_mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
             mol = MemoryConverter._rdkit_mol_to_pybel_mol(rdkit_mol)
         elif backend == "openbabel":
@@ -515,6 +524,7 @@ class MemoryConverter:
                 ``"openbabel"``.
         """
         if backend == "rdkit":
+            logger.info("MOL2 output: bonds determined by RDKit, format written via Open Babel")
             rdkit_mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
             mol = MemoryConverter._rdkit_mol_to_pybel_mol(rdkit_mol)
         elif backend == "openbabel":
@@ -543,6 +553,7 @@ class MemoryConverter:
                 ``"openbabel"``.
         """
         if backend == "rdkit":
+            logger.info("CIF output: bonds determined by RDKit, format written via Open Babel")
             rdkit_mol = MemoryConverter._xyz_to_rdkit_mol(xyz_str, formal_charges, total_charge)
             mol = MemoryConverter._rdkit_mol_to_pybel_mol(rdkit_mol)
         elif backend == "openbabel":
