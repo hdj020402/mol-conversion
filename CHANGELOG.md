@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.0
+## v0.4.0
 
 - Add dual bond-perception backends: RDKit xyz2mol (default) and Open Babel
 - `backend` parameter on all `xyz_to_*` methods
@@ -8,6 +8,10 @@
 - RDKit backend writes InChI directly via `MolToInchi`
 - Chirality preserved via `embedChiral=True` in RDKit backend
 - `xyz_to_cif_string` now supports `formal_charges` / `total_charge`
+
+## v0.3.0
+
+- Infer per-atom formal charges from total charge via RDKit's xyz2mol
 
 ## v0.2.0
 
