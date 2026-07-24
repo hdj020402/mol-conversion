@@ -4,7 +4,7 @@ import pytest
 import tempfile
 import os
 from pathlib import Path
-from mol_conversion import FileConverter, MemoryConverter, GCNEncoder, split_multiframe_xyz
+from mol_conversion import MemoryConverter, GCNEncoder, split_multiframe_xyz
 
 
 class TestIntegration:
@@ -25,29 +25,24 @@ class TestIntegration:
         else:
             pytest.skip(f"Test file {test_file} not found")
     
-    def test_file_to_memory_consistency(self, test_xyz_file):
-        """Test that file and memory conversions give consistent results"""
+    def test_backend_consistency(self, test_xyz_file):
+        """Test that RDKit and Open Babel backends give chemically equivalent results"""
         # Skip test if Open Babel is not available
         if not self._is_openbabel_available():
             pytest.skip("Open Babel not available")
-        
+
         if not os.path.exists(test_xyz_file):
             pytest.skip(f"Test file {test_xyz_file} not found")
-        
-        # Convert using FileConverter
-        file_inchi = FileConverter.xyz_to_inchi(test_xyz_file)
-        file_smiles = FileConverter.xyz_to_smiles(test_xyz_file)
-        
-        # Read XYZ content and convert using MemoryConverter
+
+        # Read XYZ content
         with open(test_xyz_file, 'r') as f:
             xyz_content = f.read()
-        
-        memory_inchi = MemoryConverter.xyz_to_inchi_string(xyz_content, backend="openbabel")
-        memory_smiles = MemoryConverter.xyz_to_smiles_string(xyz_content, backend="openbabel")
-        
-        # Results should be consistent
-        assert file_inchi == memory_inchi
-        assert file_smiles == memory_smiles
+
+        inchi_rdkit = MemoryConverter.xyz_to_inchi_string(xyz_content, backend="rdkit")
+        inchi_ob = MemoryConverter.xyz_to_inchi_string(xyz_content, backend="openbabel")
+
+        # InChI should be chemically equivalent
+        assert inchi_rdkit == inchi_ob
     
     def test_memory_conversion_roundtrip(self, test_xyz_file):
         """Test round-trip conversion: XYZ -> MOL -> XYZ"""
@@ -119,35 +114,35 @@ class TestIntegration:
             assert len(encodings["gcn0"]) == bond_matrix.shape[0]
     
     def test_complete_workflow(self, test_xyz_file):
-        """Test complete workflow from file to various formats"""
+        """Test complete workflow from XYZ to various formats"""
         # Skip test if Open Babel is not available
         if not self._is_openbabel_available():
             pytest.skip("Open Babel not available")
-        
+
         if not os.path.exists(test_xyz_file):
             pytest.skip(f"Test file {test_xyz_file} not found")
-        
-        # Step 1: File to various formats
-        inchi = FileConverter.xyz_to_inchi(test_xyz_file)
-        inchikey = FileConverter.xyz_to_inchikey(test_xyz_file)
-        smiles = FileConverter.xyz_to_smiles(test_xyz_file)
-        
-        # Step 2: Read file content for memory operations
+
+        # Read file content
         with open(test_xyz_file, 'r') as f:
             xyz_content = f.read()
-        
-        # Step 3: Memory conversions
+
+        # Step 1: Memory conversions (both backends)
+        inchi = MemoryConverter.xyz_to_inchi_string(xyz_content)
+        inchikey = MemoryConverter.xyz_to_inchikey_string(xyz_content)
+        smiles = MemoryConverter.xyz_to_smiles_string(xyz_content)
+
+        # Step 2: Additional format conversions
         mol_string = MemoryConverter.xyz_to_mol_string(xyz_content)
         sdf_string = MemoryConverter.xyz_to_sdf_string(xyz_content)
         pdb_string = MemoryConverter.xyz_to_pdb_string(xyz_content)
-        
-        # Step 4: Generate GCN encodings
+
+        # Step 3: Generate GCN encodings
         encoder = GCNEncoder.from_xyz(xyz_content)
         encodings = encoder.encodings
-        
-        # Step 5: Bond order matrix
+
+        # Step 4: Bond order matrix
         bond_matrix = MemoryConverter.xyz_to_bond_order_matrix(xyz_content)
-        
+
         # Verify all results are valid
         assert isinstance(inchi, str) and len(inchi) > 0
         assert isinstance(inchikey, str) and len(inchikey) == 27

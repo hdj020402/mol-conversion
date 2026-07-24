@@ -6,9 +6,8 @@ and Open Babel).
 
 ## Features
 
-- **Memory-to-memory conversion** — dual bond-perception backends (RDKit default, Open Babel fallback)
-- **File-to-file conversion** — Open Babel subprocess for large batches
-- **GCN molecular encoding** — three-level hierarchical atom encodings (GCN0/1/2)
+- **Memory-to-memory conversion** — dual bond-perception backends (RDKit default, Open Babel)
+- **GCN molecular encoding** — three-level hierarchical atom encodings (GCN0/1/2), dual backend
 - **Multi-frame XYZ parsing** — split trajectory files into individual frames
 - **Charged molecule support** — per-atom `formal_charges` or molecule-level `total_charge`
 
@@ -27,17 +26,6 @@ pip install .
 ```
 
 ## Quick Start
-
-### File Conversion
-
-```python
-from mol_conversion import FileConverter
-
-FileConverter.xyz_to_sdf("molecule.xyz", "molecule.sdf")
-inchi    = FileConverter.xyz_to_inchi("molecule.xyz")
-inchikey = FileConverter.xyz_to_inchikey("molecule.xyz")
-smiles   = FileConverter.xyz_to_smiles("molecule.xyz")
-```
 
 ### Memory Conversion
 
@@ -107,12 +95,10 @@ frames = split_multiframe_xyz(multiframe_xyz_string)
 ### Log Level
 
 ```python
-from mol_conversion import set_log_level
+from mol_conversion import set_log_level, set_backend_log_level
 
-set_log_level("error")   # default
-set_log_level("warning")
-set_log_level("debug")
-set_log_level("none")    # silence all
+set_log_level("info")         # see mol_conversion routing messages
+set_backend_log_level("none")     # silence RDKit/Open Babel noise
 ```
 
 ## API Reference
@@ -134,21 +120,6 @@ and `backend` (`"rdkit"` or `"openbabel"`) keyword arguments.
 | `xyz_to_pdb_string` | PDB block |
 | `xyz_to_mol2_string` | MOL2 block |
 | `xyz_to_cif_string` | CIF block |
-
-### FileConverter
-
-Static methods for file-to-file conversion (uses Open Babel CLI):
-
-| Method | Output |
-| ------ | ------ |
-| `xyz_to_sdf(xyz_file, sdf_file)` | File |
-| `xyz_to_pdb(xyz_file, pdb_file)` | File |
-| `xyz_to_mol2(xyz_file, mol2_file)` | File |
-| `xyz_to_cif(xyz_file, cif_file)` | File |
-| `xyz_to_inchi(xyz_file)` | String |
-| `xyz_to_inchikey(xyz_file)` | String |
-| `xyz_to_smiles(xyz_file)` | String |
-| `merge_sdf_files(sdf_list, output_path)` | File |
 
 ### GCNEncoder
 
