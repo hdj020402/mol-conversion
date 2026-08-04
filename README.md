@@ -1,15 +1,16 @@
 # mol-conversion
 
 Molecular structure format conversion with a focus on XYZ format processing.
-Supports 8+ output formats with dual bond-perception backends (RDKit xyz2mol
-and Open Babel).
+Supports 8 input and 9 output formats with dual bond-perception backends
+(RDKit xyz2mol and Open Babel).
 
 ## Features
 
-- **Memory-to-memory conversion** — dual bond-perception backends (RDKit default, Open Babel)
-- **GCN molecular encoding** — three-level hierarchical atom encodings (GCN0/1/2), dual backend
-- **Multi-frame XYZ parsing** — split trajectory files into individual frames
-- **Charged molecule support** — per-atom `formal_charges` or molecule-level `total_charge`
+- **MolecularReader** — read any format into `Chem.Mol` (XYZ with charge-aware bond perception)
+- **MemoryConverter** — write `Chem.Mol` to any format (auto-routes PDB/MOL2/CIF through Open Babel)
+- **GCN encoding** — three-level hierarchical atom encodings (GCN0/1/2)
+- **Dual-backend log control** — set app and library log levels independently
+- **Multi-frame XYZ** — split trajectory files into individual frames
 
 ## Installation
 
@@ -27,10 +28,8 @@ pip install .
 
 ## Quick Start
 
-### Memory Conversion
-
 ```python
-from mol_conversion import MemoryConverter
+from mol_conversion import MolecularReader, MemoryConverter, GCNEncoder
 
 xyz_string = """3
 water
@@ -39,16 +38,14 @@ H   0.0000   0.7572  -0.4692
 H   0.0000  -0.7572  -0.4692
 """
 
-# Basic conversion (default: RDKit backend)
-mol_string = MemoryConverter.xyz_to_mol_string(xyz_string)
-inchi      = MemoryConverter.xyz_to_inchi_string(xyz_string)
-smiles     = MemoryConverter.xyz_to_smiles_string(xyz_string)
+# Read → convert (two-step, like RDKit's MolFrom/MolTo)
+mol = MolecularReader.read(xyz_string, "xyz")
+smiles  = MemoryConverter.to_smiles(mol)
+inchi   = MemoryConverter.to_inchi(mol)
+mol2    = MemoryConverter.to_mol2(mol)
 
-# Choose backend
-smiles = MemoryConverter.xyz_to_smiles_string(xyz_string, backend="openbabel")
-
-# Non-canonical SMILES (follows input atom ordering)
-smiles = MemoryConverter.xyz_to_smiles_string(xyz_string, canonical=False)
+# XYZ bond perception — choose backend
+mol = MolecularReader.read(xyz_string, "xyz", backend="openbabel")
 
 # Charged molecules — RDKit infers per-atom charges from total charge
 ammonium = """5
@@ -59,84 +56,93 @@ H  -0.6349  -0.6349   0.6349
 H  -0.6349   0.6349  -0.6349
 H   0.6349  -0.6349  -0.6349
 """
-smiles = MemoryConverter.xyz_to_smiles_string(ammonium, total_charge=1)
-# => "[NH4+]"
+mol = MolecularReader.read(ammonium, "xyz", total_charge=1)
+MemoryConverter.to_smiles(mol)  # => "[NH4+]"
+
+# Read other formats too
+mol = MolecularReader.read("CCO", "smi")
+mol = MolecularReader.read("InChI=1S/C2H6O/...", "inchi")
+mol = MolecularReader.read(sdf_string, "sdf")
 ```
 
-#### Backend Selection
+### GCN Encoding
+
+```python
+encoder = GCNEncoder.from_string(xyz_string, "xyz")
+encoder.encodings  # => {"gcn0": [...], "gcn1": [...], "gcn2": [...]}
+```
+
+### Backend Selection
 
 | Backend | Algorithm | Best for |
 | ------- | --------- | -------- |
 | `"rdkit"` (default) | xyz2mol — charge-aware constraint optimisation | Charged molecules, stereochemistry, reliable valence |
 | `"openbabel"` | Distance heuristics (covalent radii) | Speed, exotic elements, legacy compatibility |
 
-See [docs/backend_comparison.md](docs/backend_comparison.md) for algorithm details
-and guidance on when to choose which backend.
-
-### GCN Encoding
-
-```python
-from mol_conversion import GCNEncoder
-
-encoder = GCNEncoder.from_xyz(xyz_string)
-encodings = encoder.encodings
-# => {"gcn0": [...], "gcn1": [...], "gcn2": [...]}
-# Hydrogen atoms return empty strings
-```
-
-### Multi-frame XYZ
-
-```python
-from mol_conversion import split_multiframe_xyz
-
-frames = split_multiframe_xyz(multiframe_xyz_string)
-```
+See [docs/backend_comparison.md](docs/backend_comparison.md) for algorithm details.
 
 ### Log Level
 
 ```python
 from mol_conversion import set_log_level, set_backend_log_level
 
-set_log_level("info")         # see mol_conversion routing messages
-set_backend_log_level("none")     # silence RDKit/Open Babel noise
+set_log_level("info")              # see mol_conversion routing messages
+set_backend_log_level("none")      # silence RDKit/Open Babel noise
 ```
 
 ## API Reference
 
+### MolecularReader
+
+Read any supported format into `rdkit.Chem.Mol`.
+
+```python
+MolecularReader.read(mol_str, fmt, backend="rdkit",
+                     formal_charges=None, total_charge=None)
+```
+
+| Format | Identifier | Notes |
+| ------ | ---------- | ----- |
+| XYZ | `"xyz"` | Bond perception via `DetermineBonds` |
+| SMILES | `"smi"` | |
+| InChI | `"inchi"` | |
+| SDF | `"sdf"` | |
+| MOL | `"mol"` | |
+| MOL2 | `"mol2"` | Parsed via Open Babel |
+| PDB | `"pdb"` | Parsed via Open Babel |
+| CIF | `"cif"` | Parsed via Open Babel |
+
 ### MemoryConverter
 
-All `xyz_to_*` methods accept optional `formal_charges`, `total_charge`,
-and `backend` (`"rdkit"` or `"openbabel"`) keyword arguments.
+Write `rdkit.Chem.Mol` to any supported format.
 
-| Method | Output |
-| ------ | ------ |
-| `xyz_to_mol_string` | MOL block |
-| `xyz_to_sdf_string` | SDF block |
-| `xyz_to_inchi_string` | InChI string (`fixed_h` option) |
-| `xyz_to_inchikey_string` | InChIKey string |
-| `xyz_to_smiles_string` | SMILES string (`canonical` option) |
-| `xyz_to_rdkit_mol` | `rdkit.Chem.Mol` |
-| `xyz_to_bond_order_matrix` | `np.ndarray` (n_atoms × n_atoms) |
-| `xyz_to_pdb_string` | PDB block |
-| `xyz_to_mol2_string` | MOL2 block |
-| `xyz_to_cif_string` | CIF block |
+| Method | Output | Notes |
+| ------ | ------ | ----- |
+| `to_smiles(mol, canonical=True)` | `str` | |
+| `to_inchi(mol, fixed_h=False)` | `str` | |
+| `to_inchikey(mol, fixed_h=False)` | `str` | |
+| `to_mol_block(mol)` | `str` | V2000 MOL block |
+| `to_sdf(mol)` | `str` | MOL block + `$$$$` |
+| `to_pdb(mol)` | `str` | Written via Open Babel |
+| `to_mol2(mol)` | `str` | Written via Open Babel |
+| `to_cif(mol)` | `str` | Written via Open Babel |
+| `to_xyz(mol)` | `str` | Written via Open Babel |
+| `to_bond_order_matrix(mol)` | `np.ndarray` | n_atoms × n_atoms |
 
 ### GCNEncoder
 
 ```python
-GCNEncoder.from_xyz(xyz_str)      # from XYZ
-GCNEncoder.from_smiles(smiles)    # from SMILES
-GCNEncoder.from_sdf(sdf_str)      # from SDF
-GCNEncoder.from_mol(mol_str)      # from MOL block
-# … also from_inchi, from_mol2, from_pdb, from_cif
-encoder.encodings                  # => {"gcn0": [...], "gcn1": [...], "gcn2": [...]}
+GCNEncoder.from_string(mol_str, fmt, backend="rdkit",
+                       formal_charges=None, total_charge=None)
+GCNEncoder.from_mol(mol)
+encoder.encodings  # => {"gcn0": [...], "gcn1": [...], "gcn2": [...]}
 ```
 
 ### Utilities
 
 ```python
-split_multiframe_xyz(xyz_str)              # => list of frame strings
-split_multiframe_xyz_with_comments(xyz_str) # => (frames, comments)
+split_multiframe_xyz(xyz_str)               # => list of frame strings
+split_multiframe_xyz_with_comments(xyz_str)  # => (frames, comments)
 ```
 
 ## Running Tests

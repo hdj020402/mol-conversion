@@ -24,7 +24,7 @@ class TestGCNEncoder:
         if not self._is_openbabel_available():
             pytest.skip("Open Babel not available")
 
-        encoder = GCNEncoder.from_xyz(test_xyz_string)
+        encoder = GCNEncoder.from_string(test_xyz_string, "xyz")
         encodings = encoder.encodings
 
         # Check structure
@@ -59,7 +59,7 @@ class TestGCNEncoder:
             pytest.skip("Open Babel not available")
 
         # Ethanol: CCO
-        encoder = GCNEncoder.from_smiles("CCO")
+        encoder = GCNEncoder.from_string("CCO", "smi")
         encodings = encoder.encodings
 
         assert isinstance(encodings, dict)
@@ -77,7 +77,7 @@ class TestGCNEncoder:
             pytest.skip("Open Babel not available")
 
         # Ethanol InChI
-        encoder = GCNEncoder.from_inchi("InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3")
+        encoder = GCNEncoder.from_string("InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3", "inchi")
         encodings = encoder.encodings
 
         assert isinstance(encodings, dict)
@@ -106,7 +106,7 @@ class TestGCNEncoder:
   1  5  1  0
 M  END
 """
-        encoder = GCNEncoder.from_sdf(sdf_str)
+        encoder = GCNEncoder.from_string(sdf_str, "sdf")
         encodings = encoder.encodings
 
         assert isinstance(encodings, dict)
@@ -123,9 +123,9 @@ M  END
             pytest.skip("Open Babel not available")
 
         # Benzene via SMILES
-        enc_smiles = GCNEncoder.from_smiles("c1ccccc1")
+        enc_smiles = GCNEncoder.from_string("c1ccccc1", "smi")
         # Benzene via InChI
-        enc_inchi = GCNEncoder.from_inchi("InChI=1S/C6H6/c1-2-4-6-5-3-1/h1-6H")
+        enc_inchi = GCNEncoder.from_string("InChI=1S/C6H6/c1-2-4-6-5-3-1/h1-6H", "inchi")
 
         # Heavy atom GCN0 encodings should match
         smiles_gcn0 = [e for e in enc_smiles.gcn0 if e != ""]
@@ -138,7 +138,7 @@ M  END
         if not self._is_openbabel_available():
             pytest.skip("Open Babel not available")
 
-        encoder = GCNEncoder.from_xyz(test_xyz_string)
+        encoder = GCNEncoder.from_string(test_xyz_string, "xyz")
         encodings = encoder.encodings
 
         gcn0 = encodings["gcn0"]
@@ -173,7 +173,7 @@ X    0.000000    0.000000    0.000000
 
         # Should handle invalid atoms gracefully
         try:
-            encoder = GCNEncoder.from_xyz(invalid_xyz)
+            encoder = GCNEncoder.from_string(invalid_xyz, "xyz")
             encodings = encoder.encodings
             # Unknown atom should be treated as heavy atom
             assert len(encodings["gcn0"]) == 1
@@ -186,7 +186,7 @@ X    0.000000    0.000000    0.000000
         if not self._is_openbabel_available():
             pytest.skip("Open Babel not available")
 
-        encoder = GCNEncoderDirect.from_xyz(test_xyz_string)
+        encoder = GCNEncoderDirect.from_string(test_xyz_string, "xyz")
         assert isinstance(encoder, GCNEncoder)
 
     def _is_openbabel_available(self):

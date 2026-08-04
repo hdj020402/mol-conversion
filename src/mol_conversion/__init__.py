@@ -1,13 +1,16 @@
 """
 Molecular Conversion Tools
 
-A comprehensive toolkit for molecular structure format conversion,
-focusing on XYZ format processing with support for multiple output formats.
+Molecular structure format conversion with a focus on XYZ format processing.
+Supports 8 input and 9 output formats with dual bond-perception backends
+(RDKit xyz2mol and Open Babel).
 
 Features:
-- Memory-to-memory conversion with dual bond-perception backends (RDKit + Open Babel)
-- GCN-based molecular encoding
-- Multi-frame XYZ string parsing
+- :class:`MolecularReader` — read any format into Chem.Mol (XYZ with bond perception)
+- :class:`MemoryConverter` — write Chem.Mol to any format (auto-routes through OB when needed)
+- :class:`GCNEncoder` — three-level hierarchical atom encodings (GCN0/1/2)
+- Dual-backend log control — set app and library log levels independently
+- Multi-frame XYZ parsing
 """
 
 __version__ = "0.4.0"
@@ -21,6 +24,7 @@ from typing import Literal
 # Core classes that don't require Open Babel
 from .memory_conversion import MemoryConverter
 from .gcn_encoding import GCNEncoder
+from .reader import MolecularReader
 from .utils import split_multiframe_xyz, split_multiframe_xyz_with_comments
 
 # ------------------------------------------------------------------
@@ -112,6 +116,7 @@ set_backend_log_level("error")
 
 __all__ = [
     "MemoryConverter",
+    "MolecularReader",
     "GCNEncoder",
     "split_multiframe_xyz",
     "split_multiframe_xyz_with_comments",
