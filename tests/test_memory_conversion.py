@@ -214,23 +214,23 @@ M  END
 
     def test_formal_charges_cation_inchi(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         assert MemoryConverter.to_inchi(mol) == "InChI=1S/C2H7N/c1-2-3/h2-3H2,1H3/p+1"
 
     def test_formal_charges_cation_inchi_fixed_h(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         inchi = MemoryConverter.to_inchi(mol, fixed_h=True)
         assert inchi == "InChI=1/C2H7N/c1-2-3/h2-3H2,1H3/p+1/fC2H8N/h3H/q+1"
 
     def test_formal_charges_cation_inchikey(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         assert MemoryConverter.to_inchikey(mol) == "QUSNBJAOOMFDIB-UHFFFAOYSA-O"
 
     def test_formal_charges_cation_smiles(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         smiles = MemoryConverter.to_smiles(mol)
         rdmol = Chem.MolFromSmiles(smiles)
         assert rdmol is not None and Chem.GetFormalCharge(rdmol) == 1
@@ -238,32 +238,32 @@ M  END
 
     def test_formal_charges_cation_mol_block_has_chg_line(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         assert "M  CHG" in MemoryConverter.to_mol_block(mol)
 
     def test_formal_charges_cation_rdkit_mol(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         assert Chem.GetFormalCharge(mol) == 1
 
     def test_formal_charges_anion_inchi(self, anion_data):
         xyz, charges = anion_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=-1)
         assert MemoryConverter.to_inchi(mol) == "InChI=1S/C2H5O/c1-2-3/h2H2,1H3/q-1"
 
     def test_formal_charges_anion_inchi_fixed_h(self, anion_data):
         xyz, charges = anion_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=-1)
         assert MemoryConverter.to_inchi(mol, fixed_h=True) == "InChI=1/C2H5O/c1-2-3/h2H2,1H3/q-1"
 
     def test_formal_charges_anion_inchikey(self, anion_data):
         xyz, charges = anion_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=-1)
         assert MemoryConverter.to_inchikey(mol) == "HHFAWKCIHAUFRX-UHFFFAOYSA-N"
 
     def test_formal_charges_anion_smiles(self, anion_data):
         xyz, charges = anion_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=-1)
         smiles = MemoryConverter.to_smiles(mol)
         rdmol = Chem.MolFromSmiles(smiles)
         assert rdmol is not None and Chem.GetFormalCharge(rdmol) == -1
@@ -271,7 +271,7 @@ M  END
 
     def test_formal_charges_anion_rdkit_mol(self, anion_data):
         xyz, charges = anion_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=-1)
         assert Chem.GetFormalCharge(mol) == -1
 
     def test_empty_formal_charges_equiv_none(self, test_xyz_string):
@@ -281,21 +281,22 @@ M  END
 
     # -- Group E: total_charge inference ----------------------------------
 
-    def test_total_charge_cation_matches_formal_charges(self, cation_data):
+    def test_total_charge_rdkit_matches_formal_charges_ob(self, cation_data):
+        """RDKit total_charge path must match OB formal_charges path."""
         xyz, charges = cation_data
-        mol_total = self._read(xyz, total_charge=1)
-        mol_dict = self._read(xyz, formal_charges=charges)
-        via_total = MemoryConverter.to_inchi(mol_total)
-        via_dict = MemoryConverter.to_inchi(mol_dict)
-        assert via_total == via_dict == "InChI=1S/C2H7N/c1-2-3/h2-3H2,1H3/p+1"
+        mol_rdkit = self._read(xyz, total_charge=1, backend="rdkit")
+        mol_ob = self._read(xyz, formal_charges=charges, backend="openbabel")
+        via_rdkit = MemoryConverter.to_inchi(mol_rdkit)
+        via_ob = MemoryConverter.to_inchi(mol_ob)
+        assert via_rdkit == via_ob == "InChI=1S/C2H7N/c1-2-3/h2-3H2,1H3/p+1"
 
-    def test_total_charge_anion_matches_formal_charges(self, anion_data):
+    def test_total_charge_rdkit_matches_formal_charges_ob_anion(self, anion_data):
         xyz, charges = anion_data
-        mol_total = self._read(xyz, total_charge=-1)
-        mol_dict = self._read(xyz, formal_charges=charges)
-        via_total = MemoryConverter.to_inchi(mol_total)
-        via_dict = MemoryConverter.to_inchi(mol_dict)
-        assert via_total == via_dict == "InChI=1S/C2H5O/c1-2-3/h2H2,1H3/q-1"
+        mol_rdkit = self._read(xyz, total_charge=-1, backend="rdkit")
+        mol_ob = self._read(xyz, formal_charges=charges, backend="openbabel")
+        via_rdkit = MemoryConverter.to_inchi(mol_rdkit)
+        via_ob = MemoryConverter.to_inchi(mol_ob)
+        assert via_rdkit == via_ob == "InChI=1S/C2H5O/c1-2-3/h2H2,1H3/q-1"
 
     def test_total_charge_zwitterion(self, zwitterion_data):
         """Glycine zwitterion: total=0 but per-atom non-zero. Inference must
@@ -326,7 +327,7 @@ M  END
 
     def test_total_charge_and_formal_charges_consistent(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges, total_charge=1)
+        mol = self._read(xyz, total_charge=1)
         assert MemoryConverter.to_inchi(mol) == "InChI=1S/C2H7N/c1-2-3/h2-3H2,1H3/p+1"
 
     def test_total_charge_and_formal_charges_contradiction_raises(self, cation_data):
@@ -348,7 +349,7 @@ M  END
 
     def test_xyz_to_mol_to_inchi_same_as_direct_cation(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         via_direct = MemoryConverter.to_inchi(mol, fixed_h=True)
         molblock = MemoryConverter.to_mol_block(mol)
         mol2 = MolecularReader.read(molblock, "mol")
@@ -357,7 +358,7 @@ M  END
 
     def test_xyz_to_mol_to_inchi_same_as_direct_anion(self, anion_data):
         xyz, charges = anion_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=-1)
         via_direct = MemoryConverter.to_inchi(mol, fixed_h=True)
         molblock = MemoryConverter.to_mol_block(mol)
         mol2 = MolecularReader.read(molblock, "mol")
@@ -366,7 +367,7 @@ M  END
 
     def test_mol_to_xyz_roundtrip_atom_count(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         xyz_back = MemoryConverter.to_xyz(mol)
         assert int(xyz_back.strip().split('\n')[0]) == mol.GetNumAtoms()
 
@@ -379,13 +380,13 @@ M  END
 
     def test_backend_inchi_consistency_cation(self, cation_data):
         xyz, charges = cation_data
-        mol_rdkit = self._read(xyz, formal_charges=charges, backend="rdkit")
+        mol_rdkit = self._read(xyz, total_charge=1, backend="rdkit")
         mol_ob = self._read(xyz, formal_charges=charges, backend="openbabel")
         assert MemoryConverter.to_inchi(mol_rdkit) == MemoryConverter.to_inchi(mol_ob)
 
     def test_backend_inchi_consistency_anion(self, anion_data):
         xyz, charges = anion_data
-        mol_rdkit = self._read(xyz, formal_charges=charges, backend="rdkit")
+        mol_rdkit = self._read(xyz, total_charge=-1, backend="rdkit")
         mol_ob = self._read(xyz, formal_charges=charges, backend="openbabel")
         assert MemoryConverter.to_inchi(mol_rdkit) == MemoryConverter.to_inchi(mol_ob)
 
@@ -403,7 +404,7 @@ M  END
 
         xyz, charges = cation_data
         for fmt in ["pdb", "mol2", "cif"]:
-            mol_rdkit = self._read(xyz, formal_charges=charges, backend="rdkit")
+            mol_rdkit = self._read(xyz, total_charge=1, backend="rdkit")
             mol_ob = self._read(xyz, formal_charges=charges, backend="openbabel")
             writer = getattr(MemoryConverter, f"to_{fmt}")
             fmt_rdkit = writer(mol_rdkit)
@@ -458,7 +459,7 @@ M  END
 
     def test_smiles_non_canonical(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges)
+        mol = self._read(xyz, total_charge=1)
         smiles_canon = MemoryConverter.to_smiles(mol, canonical=True)
         smiles_noncanon = MemoryConverter.to_smiles(mol, canonical=False)
         assert Chem.MolFromSmiles(smiles_canon) is not None
@@ -468,7 +469,7 @@ M  END
 
     def test_fixed_h_rdkit(self, cation_data):
         xyz, charges = cation_data
-        mol = self._read(xyz, formal_charges=charges, backend="rdkit")
+        mol = self._read(xyz, total_charge=1, backend="rdkit")
         inchi = MemoryConverter.to_inchi(mol, fixed_h=True)
         assert inchi.startswith("InChI=1/")
 

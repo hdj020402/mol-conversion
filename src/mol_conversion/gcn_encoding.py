@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from rdkit import Chem
 
-from .reader import MolecularReader
+from .reader import Backend, MolecularReader
 
 
 class GCNEncoder:
@@ -30,7 +30,7 @@ class GCNEncoder:
         cls,
         mol_str: str,
         fmt: str,
-        backend: str = "rdkit",
+        backend: Backend = "rdkit",
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
     ) -> GCNEncoder:
