@@ -1,15 +1,11 @@
 """Format writer: Chem.Mol → string for all supported formats."""
 
-from __future__ import annotations
-
 import logging
 import numpy as np
 from openbabel import pybel
 from rdkit import Chem
 
 logger = logging.getLogger("mol_conversion")
-
-__all__ = ["MemoryConverter"]
 
 
 class MemoryConverter:
@@ -26,8 +22,6 @@ class MemoryConverter:
         >>> MemoryConverter.to_inchi(mol, fixed_h=True)
         >>> MemoryConverter.to_sdf(mol)
     """
-
-    # -- RDKit-native writers -----------------------------------------------
 
     @staticmethod
     def to_smiles(mol: Chem.Mol, canonical: bool = True) -> str:
@@ -74,9 +68,6 @@ class MemoryConverter:
             matrix[i, j] = bo
             matrix[j, i] = bo
         return matrix
-
-    # -- Writers routed through Open Babel ----------------------------------
-    # RDKit cannot write these formats natively.
 
     @staticmethod
     def to_pdb(mol: Chem.Mol) -> str:

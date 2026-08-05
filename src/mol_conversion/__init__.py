@@ -21,15 +21,11 @@ __license__ = "MIT"
 import logging
 from typing import Literal
 
-# Core classes that don't require Open Babel
 from .memory_conversion import MemoryConverter
 from .gcn_encoding import GCNEncoder
 from .reader import MolecularReader
 from .utils import split_multiframe_xyz, split_multiframe_xyz_with_comments
 
-# ------------------------------------------------------------------
-# Application logger
-# ------------------------------------------------------------------
 
 logger = logging.getLogger("mol_conversion")
 logger.setLevel(logging.ERROR)
@@ -37,7 +33,6 @@ handler = logging.StreamHandler()
 handler.setFormatter(logging.Formatter("%(levelname)-5s mol_conversion: %(message)s"))
 logger.addHandler(handler)
 
-# Log level type
 LogLevel = Literal["none", "error", "warning", "info", "debug"]
 
 def set_backend_log_level(level: LogLevel) -> None:
@@ -111,7 +106,6 @@ def set_log_level(level: LogLevel) -> None:
     logger.setLevel(getattr(logging, level.upper()))
 
 
-# Set default log level on import
 set_backend_log_level("error")
 
 __all__ = [

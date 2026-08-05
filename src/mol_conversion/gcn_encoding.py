@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import numpy as np
 from rdkit import Chem
 
@@ -63,8 +62,6 @@ class GCNEncoder:
         """Create GCNEncoder from an existing RDKit Mol object."""
         atoms, adjacency = cls._extract_atoms_and_adjacency(mol)
         return cls(atoms, adjacency)
-
-    # -- internal ----------------------------------------------------------
 
     @staticmethod
     def _extract_atoms_and_adjacency(

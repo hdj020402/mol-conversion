@@ -1,7 +1,5 @@
 """Unified molecular reader with dual-backend support."""
 
-from __future__ import annotations
-
 import logging
 from typing import Literal
 from openbabel import pybel
@@ -12,12 +10,8 @@ logger = logging.getLogger("mol_conversion")
 
 Backend = Literal["rdkit", "openbabel"]
 
-# Formats RDKit reads natively
 _RDKIT_FORMATS = {"smi", "inchi", "sdf", "mol"}
-
-# Formats that always go through OB (RDKit can't read them)
 _OB_FORMATS = {"mol2", "pdb", "cif"}
-
 _SUPPORTED_FORMATS = {"xyz", *_RDKIT_FORMATS, *_OB_FORMATS}
 
 
@@ -69,14 +63,10 @@ class MolecularReader:
         elif fmt in _RDKIT_FORMATS and backend == "rdkit":
             return _read_rdkit(mol_str, fmt)
         else:
-            # OB fallback: mol2/pdb/cif, or explicit backend="openbabel"
             logger.info(
                 "%s input: parsing via Open Babel", fmt.upper()
             )
             return _read_ob(mol_str, fmt)
-
-
-# -- per-format readers ----------------------------------------------------
 
 
 def _first_xyz_frame(xyz_str: str) -> str:
