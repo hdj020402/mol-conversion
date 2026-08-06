@@ -35,6 +35,7 @@ class GCNEncoder:
         backend: Backend = "rdkit",
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        max_iterations: int = 0,
     ) -> GCNEncoder:
         """Create GCNEncoder from any supported molecular format string.
 
@@ -47,15 +48,16 @@ class GCNEncoder:
                 XYZ bond perception and format parsing.
             formal_charges: Per-atom formal charges (XYZ only).
             total_charge: Molecule total charge (XYZ only).
+            max_iterations: Maximum bond-order optimisation steps
+                (XYZ / RDKit backend only).  ``0`` means no limit.
         """
         mol = MolecularReader.read(
             mol_str, fmt,
             backend=backend,
             formal_charges=formal_charges,
             total_charge=total_charge,
+            max_iterations=max_iterations,
         )
-        # SMILES and InChI carry implicit hydrogens — make them explicit
-        # so the GCN encoding sees them as atom nodes.
         if fmt.lower() in ("smi", "inchi"):
             mol = Chem.AddHs(mol)
         return cls.from_mol(mol)

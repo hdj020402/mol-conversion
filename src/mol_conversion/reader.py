@@ -35,6 +35,7 @@ class MolecularReader:
         backend: Backend = "rdkit",
         formal_charges: dict[int, int] | None = None,
         total_charge: int | None = None,
+        max_iterations: int = 0,
     ) -> Chem.Mol:
         """Read a molecular structure string into an RDKit ``Chem.Mol``.
 
@@ -46,6 +47,8 @@ class MolecularReader:
                 formats (``"rdkit"`` or ``"openbabel"``).
             formal_charges: Per-atom formal charges (XYZ only).
             total_charge: Molecule total charge (XYZ only).
+            max_iterations: Maximum bond-order optimisation steps
+                (XYZ / RDKit backend only).  ``0`` means no limit.
         """
         fmt = fmt.lower()
         if fmt not in _SUPPORTED_FORMATS:
@@ -59,7 +62,10 @@ class MolecularReader:
             )
 
         if fmt == "xyz":
-            return _read_xyz(mol_str, backend, formal_charges, total_charge)
+            return _read_xyz(
+                mol_str, backend, formal_charges, total_charge,
+                max_iterations=max_iterations,
+            )
         elif fmt in _RDKIT_FORMATS and backend == "rdkit":
             return _read_rdkit(mol_str, fmt)
         else:
@@ -81,6 +87,7 @@ def _read_xyz(
     backend: Backend,
     formal_charges: dict[int, int] | None,
     total_charge: int | None,
+    max_iterations: int = 0,
 ) -> Chem.Mol:
     """Read XYZ with bond perception.
 
@@ -119,7 +126,9 @@ def _read_xyz(
             raise ValueError(
                 "RDKit could not parse the XYZ block (invalid element or format)"
             )
-        rdDetermineBonds.DetermineBonds(mol, charge=charge)
+        rdDetermineBonds.DetermineBonds(
+            mol, charge=charge, maxIterations=max_iterations,
+        )
         return mol
 
     elif backend == "openbabel":

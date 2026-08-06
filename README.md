@@ -98,7 +98,8 @@ Read any supported format into `rdkit.Chem.Mol`.
 
 ```python
 MolecularReader.read(mol_str, fmt, backend="rdkit",
-                     formal_charges=None, total_charge=None)
+                     formal_charges=None, total_charge=None,
+                     max_iterations=0)
 ```
 
 | Format | Identifier | Notes |
@@ -133,7 +134,8 @@ Write `rdkit.Chem.Mol` to any supported format.
 
 ```python
 GCNEncoder.from_string(mol_str, fmt, backend="rdkit",
-                       formal_charges=None, total_charge=None)
+                       formal_charges=None, total_charge=None,
+                       max_iterations=0)
 GCNEncoder.from_mol(mol)
 encoder.encodings  # => {"gcn0": [...], "gcn1": [...], "gcn2": [...]}
 ```
