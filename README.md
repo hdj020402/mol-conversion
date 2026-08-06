@@ -126,7 +126,7 @@ Write `rdkit.Chem.Mol` to any supported format.
 | `to_pdb(mol)` | `str` | Written via Open Babel |
 | `to_mol2(mol)` | `str` | Written via Open Babel |
 | `to_cif(mol)` | `str` | Written via Open Babel |
-| `to_xyz(mol)` | `str` | Written via Open Babel |
+| `to_xyz(mol)` | `str` | |
 | `to_bond_order_matrix(mol)` | `np.ndarray` | n_atoms × n_atoms |
 
 ### GCNEncoder

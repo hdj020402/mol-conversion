@@ -1,20 +1,22 @@
 # Bond-Perception Backends
 
-`MemoryConverter` provides two backends for inferring chemical bonds from XYZ
+`MolecularReader` provides two backends for inferring chemical bonds from XYZ
 coordinates.  XYZ files carry only elements and 3-D positions — no bond, charge,
 or stereochemistry information — so bond perception is the critical first step
 in any XYZ-to-anything conversion.
+
+The backend choice affects **only** the "XYZ → `Chem.Mol`" step.  Once a
+`Chem.Mol` is obtained, `MemoryConverter` writes it to all output formats
+deterministically — no backend routing at the writer level.
 
 ## Summary
 
 | | RDKit (`"rdkit"`, default) | Open Babel (`"openbabel"`) |
 | --- | --- | --- |
 | Algorithm | xyz2mol — constraint optimisation | Distance heuristics (covalent radii) |
-| Charge | `total_charge` constrains bond solving | Applied **after** bond perception |
-| Stereochemistry | `AssignChiralTypesFrom3D` | `readconformer` → OB chiral perception |
-| Sanitisation | Runs during `DetermineBonds` | Not part of bond perception |
+| Charge input | `total_charge` constrains bond solving | `formal_charges` applied **after** bond perception |
+| Stereochemistry | `DetermineBonds` default (`embedChiral=True`) | `pybel.readstring("xyz")` → OB chiral perception |
 | Fails when | No valid valence bond graph exists | Almost never (may produce chemically unreasonable bonds) |
-| Formats written directly | SMILES, MOL, SDF, InChI, InChIKey, RDKit Mol | All via Open Babel writers |
 
 ## Algorithmic differences
 
@@ -28,10 +30,9 @@ electrons across the connectivity graph.
 This is fast and works well for ordinary organic molecules, but has
 limitations:
 
-- **No formal-charge awareness during bond perception.**  OB's bond perception
-  does not consider `total_charge`.  Charges are applied afterwards (`SetFormalCharge`,
-  `SetTotalCharge`), so the bond graph of a neutral radical and its charged
-  counterpart are identical.
+- **No formal-charge awareness during bond perception.**  Charges are applied
+  afterwards (`SetFormalCharge`, `SetTotalCharge`), so the bond graph of a
+  neutral radical and its charged counterpart are identical.
 - **No valence guarantee.**  OB may assign bond orders that violate the octet
   rule or create atoms with impossible valences.
 
@@ -50,41 +51,45 @@ and `DetermineBonds(charge=0)` can produce **different bond graphs** for the
 same geometry — which is the correct behaviour for distinguishing e.g.
 `[NH4]+` from `NH3`.
 
-Additionally, `embedChiral=True` (the default used in `_xyz_to_rdkit_mol`)
-runs `AssignChiralTypesFrom3D` to detect tetrahedral and E/Z stereochemistry
-from the 3-D coordinates, followed by `SanitizeMol`.
+## Charge handling
 
-## Charge handling paths
+### RDKit backend
 
-### `formal_charges` (explicit per-atom)
+`DetermineBonds` jointly solves bond orders and per-atom formal charges under
+the `total_charge` constraint.  `formal_charges` is **not** used — the
+user-provided per-atom distribution is ignored with a warning.  Use
+`total_charge` and let RDKit assign the charges; manually adjust them on the
+returned `Chem.Mol` if needed.
 
-Both backends accept a `{atom_idx: charge}` dict.  The user-provided charges
-**override** whatever the backend inferred.
+### Open Babel backend
 
-| Backend | Behaviour |
-| --- | --- |
-| RDKit | `DetermineBonds(charge=sum(formal_charges))` → overwrite atom charges |
-| Open Babel | OB perceives bonds first → `SetFormalCharge` on each atom |
+`formal_charges` is applied directly: OB perceives bonds first, then
+`SetFormalCharge` overwrites the charge on each specified atom.
 
-### `total_charge` (molecule-level)
-
-| Backend | Behaviour |
-| --- | --- |
-| RDKit | Passed directly as the `charge` constraint to `DetermineBonds`.  Bond orders and per-atom formal charges are jointly determined. |
-| Open Babel | Internally calls `_infer_formal_charges` (which runs RDKit's `DetermineBonds` solely for charge inference), then applies the resulting per-atom charges to the OB molecule **after** OB has already perceived bonds.  The charge therefore influences the output formats (SMILES, InChI) but **not** the bond graph. |
+When only `total_charge` is given (no `formal_charges`), the reader runs an
+internal RDKit `DetermineBonds(embedChiral=False)` pass solely to infer
+per-atom formal charges, then applies those charges to the OB molecule.  The
+charge therefore influences the output formats (SMILES, InChI) but **not** the
+bond graph, which was already determined by OB's distance heuristics.
 
 ### When both are provided
 
-Both backends validate `sum(formal_charges) == total_charge` and raise
-`ValueError` on mismatch.
+Both `formal_charges` and `total_charge` may be passed simultaneously for
+cross-validation: if `sum(formal_charges) != total_charge`, a `ValueError` is
+raised.  If they are consistent, the behaviour depends on the backend:
+
+| Backend | Behaviour |
+| --- | --- |
+| RDKit | `formal_charges` is ignored (with warning); `total_charge` is used |
+| Open Babel | `formal_charges` is applied |
 
 ## Stereochemistry
 
 ### RDKit backend
 
-`_xyz_to_rdkit_mol` calls `DetermineBonds` with `embedChiral=True` (the
-default).  After bond-order determination, RDKit inspects the 3-D geometry
-around each stereogenic centre and assigns CIP labels.  This means:
+`DetermineBonds` runs with `embedChiral=True` (the default).  After bond-order
+determination, RDKit inspects the 3-D geometry around each stereogenic centre
+and assigns CIP labels.  This means:
 
 - `MolToSmiles` produces `@` / `@@` markers.
 - `MolToInchi` includes the `/t` (stereo) and `/m` layers.
@@ -104,45 +109,45 @@ When both backends detect the same stereochemistry, their InChI strings
 this.  If they differ, it indicates that one backend assigned a different
 bond graph or chiral configuration.
 
-## Format output routing
+## Architecture
 
 ```text
-                     ┌──────────────────────┐
-                     │  XYZ string           │
-                     └──────────┬───────────┘
-                                │
-              backend="rdkit"   │   backend="openbabel"
-                     ┌──────────┴───────────┐
-                     ▼                      ▼
-           DetermineBonds()          pybel.readstring("xyz")
-           (bond + charge + chiral)   (distance heuristics)
-                     │                      │
-                     ▼                      ▼
-               Chem.Mol              pybel.Molecule
-                     │                      │
-        ┌────────────┼──────────────┐        │
-        ▼            ▼              ▼        ▼
-    SMILES        MOL block      InChI     (all formats)
-    (MolToSmiles) (MolToMolBlock)(MolToInchi)
-        │            │              │
-        │            ├─ SDF (+$$$$) │
-        │            │              │
-        │            └─ PDB/MOL2/CIF│
-        │              (via OB)     │
-        ▼                           │
-    RDKit Mol                       │
-    (short-circuit)                 │
+                         ┌──────────────────────┐
+                         │  Input string         │
+                         │  (XYZ / SMI / InChI / │
+                         │   SDF / MOL / MOL2 /  │
+                         │   PDB / CIF)          │
+                         └──────────┬───────────┘
+                                    │
+                     MolecularReader.read()
+                                    │
+                  backend="rdkit"   │   backend="openbabel"
+                         ┌──────────┴───────────┐
+                         ▼                      ▼
+               DetermineBonds()         OB → MOL block →
+               (bond + charge + chiral)  Chem.MolFromMolBlock
+                         │                      │
+                         └──────────┬───────────┘
                                     ▼
-                            pybel.Molecule
-                            (OB writers)
+                              Chem.Mol
+                                    │
+                        MemoryConverter.to_*()
+                                    │
+            ┌───────────────────────┼───────────────────────┐
+            ▼                       ▼                       ▼
+      RDKit native:       RDKit → MOL block         RDKit native:
+      SMILES, InChI,      → OB write:               XYZ, BOM
+      InChIKey, MOL,      PDB, MOL2, CIF
+      SDF
 ```
 
-- **Green paths**: RDKit writes the format directly — the backend choice fully
-  determines the output.
-- **Orange paths**: RDKit perceives bonds, then the MOL block is handed to
-  Open Babel for format writing.  The bond graph is RDKit's; the formatting
-  is OB's.  PDB, MOL2, and CIF always take this path because RDKit cannot
-  write them natively.
+- **All formats** go through `MolecularReader` → `Chem.Mol` first.
+- **Backend** only matters for XYZ input (bond perception) and for formats
+  routed through OB at read time (MOL2, PDB, CIF, and any format when
+  `backend="openbabel"` is explicitly set).
+- **MemoryConverter** writes deterministically: RDKit-native formats (SMILES,
+  InChI, InChIKey, MOL, SDF, XYZ, BOM) use RDKit directly; PDB, MOL2, and CIF
+  go through a MOL-block → OB round-trip for formatting only.
 
 ## When to choose which backend
 
@@ -155,7 +160,6 @@ bond graph or chiral configuration.
 | Unusual / non-standard bonding | **RDKit** — valence checks catch impossible graphs |
 | Batch processing where speed matters | **Open Babel** — distance heuristics are faster |
 | XYZ with exotic elements that RDKit rejects | **Open Babel** — more permissive |
-| Need OB-only output formats (MOL2, CIF) | Either — both go through OB for writing |
 
 ## References
 
