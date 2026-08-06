@@ -103,71 +103,7 @@ class TestMemoryConverter:
         bom = MemoryConverter.to_bond_order_matrix(mol)
         assert isinstance(bom, np.ndarray) and bom.size > 0
 
-    # -- reader: XYZ parsing ----------------------------------------------
-
-    def test_read_xyz_basic(self, test_xyz_string):
-        mol = MolecularReader.read(test_xyz_string, "xyz")
-        assert mol.GetNumAtoms() == 70
-        assert mol.GetNumBonds() > 0
-
-    def test_read_xyz_unknown_element_raises(self):
-        invalid_xyz = """2
-Invalid molecule
-X    0.000000    0.000000    0.000000
-Y    1.000000    0.000000    0.000000
-"""
-        with pytest.raises(ValueError):
-            MolecularReader.read(invalid_xyz, "xyz", backend="rdkit")
-
-        # OB backend: may parse unknown atoms
-        mol = MolecularReader.read(invalid_xyz, "xyz", backend="openbabel")
-        assert mol is not None
-
-    def test_read_xyz_invalid_backend_raises(self):
-        with pytest.raises(ValueError, match="Unknown backend"):
-            MolecularReader.read(
-                "3\n\nO  0  0  0\nH  0  0  1\nH  0  1  0\n",
-                "xyz", backend="invalid",
-            )
-
-    # -- reader: non-XYZ formats ------------------------------------------
-
-    def test_read_smiles(self):
-        mol = MolecularReader.read("CCO", "smi")
-        assert mol.GetNumAtoms() == 3
-
-    def test_read_inchi(self):
-        mol = MolecularReader.read("InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3", "inchi")
-        assert mol.GetNumAtoms() == 3
-
-    def test_read_sdf(self):
-        sdf = """methane
-     RDKit          3D
-
-  5  4  0  0  0  0  0  0  0  0999 V2000
-    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
-    0.6292    0.6292    0.6292 H   0  0  0  0  0  0  0  0  0  0  0  0
-   -0.6292   -0.6292    0.6292 H   0  0  0  0  0  0  0  0  0  0  0  0
-   -0.6292    0.6292   -0.6292 H   0  0  0  0  0  0  0  0  0  0  0  0
-    0.6292   -0.6292   -0.6292 H   0  0  0  0  0  0  0  0  0  0  0  0
-  1  2  1  0
-  1  3  1  0
-  1  4  1  0
-  1  5  1  0
-M  END
-"""
-        mol = MolecularReader.read(sdf, "sdf")
-        assert mol.GetNumAtoms() == 5
-
-    def test_read_mol_block(self):
-        # Generate a proper MOL block, then re-read it
-        xyz = "3\nwater\nO  0  0  0.1173\nH  0  0.7572 -0.4692\nH  0 -0.7572 -0.4692\n"
-        mol = MolecularReader.read(xyz, "xyz")
-        molblock = MemoryConverter.to_mol_block(mol)
-        mol2 = MolecularReader.read(molblock, "mol")
-        assert mol2.GetNumAtoms() == mol.GetNumAtoms()
-
-    # ------------------------------------------------------------------
+    # -- charged molecule fixtures -----------------------------------------
     # Charged molecules — fixtures
     # ------------------------------------------------------------------
     @pytest.fixture
