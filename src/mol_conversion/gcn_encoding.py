@@ -1,8 +1,11 @@
 from __future__ import annotations
+import logging
 import numpy as np
 from rdkit import Chem
 
 from .reader import Backend, MolecularReader
+
+logger = logging.getLogger("mol_conversion")
 
 
 class GCNEncoder:
@@ -59,7 +62,23 @@ class GCNEncoder:
 
     @classmethod
     def from_mol(cls, mol: Chem.Mol) -> GCNEncoder:
-        """Create GCNEncoder from an existing RDKit Mol object."""
+        """Create GCNEncoder from an existing RDKit Mol object.
+
+        The molecule **must** have explicit hydrogens.  GCN encoding
+        counts hydrogen neighbours for every heavy atom; implicit
+        hydrogens are not represented in the atom/adjacency lists and
+        will produce incorrect encodings (e.g. ``"C00"`` instead of
+        ``"C04"`` for methane).
+        """
+        has_implicit_h = any(
+            a.GetNumImplicitHs() > 0 for a in mol.GetAtoms()
+        )
+        if has_implicit_h:
+            logger.warning(
+                "Input mol has implicit hydrogens — GCN encoding "
+                "counts H neighbours; heavy-atom encodings will be "
+                "incorrect. Use Chem.AddHs(mol) before calling from_mol."
+            )
         atoms, adjacency = cls._extract_atoms_and_adjacency(mol)
         return cls(atoms, adjacency)
 

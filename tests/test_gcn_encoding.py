@@ -153,6 +153,34 @@ class TestGCNEncoder:
         assert len(heavy_gcn0) == 6
         assert all(e.startswith("C") for e in heavy_gcn0)
 
+    def test_from_mol_without_explicit_h_warns(self, caplog):
+        import logging
+        logger = logging.getLogger("mol_conversion")
+        old_level = logger.level
+        logger.setLevel(logging.WARNING)
+        try:
+            mol = Chem.MolFromSmiles("CCO")
+            encoder = GCNEncoder.from_mol(mol)
+        finally:
+            logger.setLevel(old_level)
+        assert "has implicit hydrogens" in caplog.text
+        # H neighbours not counted: all heavy atoms should show 0 H
+        gcn0 = encoder.gcn0
+        assert all(e == "" or e[-1] == "0" for e in gcn0)
+
+    def test_from_mol_no_h_at_all_no_warning(self, caplog):
+        """CO2 has no hydrogens at all — should not warn."""
+        import logging
+        logger = logging.getLogger("mol_conversion")
+        old_level = logger.level
+        logger.setLevel(logging.WARNING)
+        try:
+            mol = Chem.MolFromSmiles("O=C=O")
+            GCNEncoder.from_mol(mol)
+        finally:
+            logger.setLevel(old_level)
+        assert "implicit but no explicit hydrogens" not in caplog.text
+
     # -- direct import -----------------------------------------------------
 
     def test_direct_import(self, test_xyz_string):
