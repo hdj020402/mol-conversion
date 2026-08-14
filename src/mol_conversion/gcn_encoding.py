@@ -48,8 +48,11 @@ class GCNEncoder:
                 XYZ bond perception and format parsing.
             formal_charges: Per-atom formal charges (XYZ only).
             total_charge: Molecule total charge (XYZ only).
-            max_iterations: Maximum bond-order optimisation steps
-                (XYZ / RDKit backend only).  ``0`` means no limit.
+            max_iterations: Maximum bond-order optimisation steps for
+                RDKit's ``DetermineBonds`` (XYZ only).  ``0`` means no
+                limit.  Also applied to the internal RDKit charge-
+                inference pass the Open Babel backend runs under
+                ``total_charge``.
         """
         mol = MolecularReader.read(
             mol_str, fmt,

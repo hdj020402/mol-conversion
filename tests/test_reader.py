@@ -137,6 +137,25 @@ class TestMolecularReader:
         mol = MolecularReader.read(xyz, "xyz", total_charge=total_charge)
         assert Chem.GetFormalCharge(mol) == 1
 
+    def test_read_xyz_max_iterations_forwarded_rdkit(
+        self, charged_xyz_rdkit, monkeypatch
+    ):
+        from mol_conversion import reader as reader_module
+
+        calls = []
+
+        def fake_determine_bonds(mol, **kwargs):
+            calls.append(kwargs)
+
+        monkeypatch.setattr(
+            reader_module.rdDetermineBonds, "DetermineBonds", fake_determine_bonds
+        )
+        xyz, _, total_charge = charged_xyz_rdkit
+        MolecularReader.read(
+            xyz, "xyz", total_charge=total_charge, max_iterations=5,
+        )
+        assert calls == [{"charge": total_charge, "maxIterations": 5}]
+
     def test_read_xyz_formal_charges_ignored_with_warning(self, water_xyz, caplog):
         import logging
         logger = logging.getLogger("mol_conversion")
@@ -198,6 +217,28 @@ class TestMolecularReader:
             xyz, "xyz", backend="openbabel", total_charge=total_charge,
         )
         assert Chem.GetFormalCharge(mol) == 1
+
+    def test_read_xyz_ob_total_charge_forwards_max_iterations(
+        self, charged_xyz_rdkit, monkeypatch
+    ):
+        from mol_conversion import reader as reader_module
+
+        calls = []
+
+        def fake_determine_bonds(mol, **kwargs):
+            calls.append(kwargs)
+
+        monkeypatch.setattr(
+            reader_module.rdDetermineBonds, "DetermineBonds", fake_determine_bonds
+        )
+        xyz, _, total_charge = charged_xyz_rdkit
+        MolecularReader.read(
+            xyz, "xyz", backend="openbabel", total_charge=total_charge,
+            max_iterations=7,
+        )
+        assert calls == [
+            {"charge": total_charge, "embedChiral": False, "maxIterations": 7}
+        ]
 
     def test_read_xyz_ob_unknown_element_tolerated(self):
         invalid_xyz = (
