@@ -1,0 +1,198 @@
+"""XYZ-geometry perception: bond orders, formal charges, radicals.
+
+``perceive`` assigns integer bond orders, per-atom formal charges and
+radical-electron counts on a Mol with 3D conformer and skeleton
+connectivity, by minimising an explicit scoring function over the
+electron-ledger state space.  The fallback path for structures
+RDKit's ``DetermineBonds`` cannot solve; design notes in
+docs/perception-notes.md."""
+
+from __future__ import annotations
+
+import logging
+import warnings
+
+import numpy as np
+from rdkit import Chem
+
+from .config import PerceptionConfig, get_config
+from .scoring import Scorer
+from .search import SearchResult, search
+from .state import MoleculeFacts
+from . import tables
+
+__all__ = ["perceive", "PerceptionConfig"]
+
+logger = logging.getLogger("mol_conversion")
+
+
+class PerceptionError(ValueError):
+    """Constraint conflict the scorer cannot express (e.g. parity
+    mismatch between the given charge and multiplicity)."""
+
+
+def perceive(
+    mol: Chem.Mol,
+    charge: int | None = None,
+    multiplicity: int | None = None,
+    config: PerceptionConfig | str | None = None,
+) -> Chem.Mol:
+    """Perceive bond orders / charges / radicals on a connected mol.
+
+    Args:
+        mol: Mol with one 3D conformer and skeleton bonds (e.g. from
+            ``DetermineConnectivity``).  Not modified.
+        charge: optional total formal charge (hard constraint when
+            given; ``None`` leaves the ledger free).
+        multiplicity: optional spin multiplicity; lower bound on the
+            total radical-electron count (``1`` = no constraint).
+        config: :class:`PerceptionConfig` or preset name (``"v0"``).
+
+    Returns:
+        A new Mol (copy of the input) with bond orders, formal charges
+        and radical electron counts written back.  Hydrogens implicit
+        by default; sanitisation per the config's ``sanitize_tier``
+        (default: off — the output is faithful to the xyz composition).
+
+    Raises:
+        PerceptionError: on parity conflicts between the charge /
+            multiplicity inputs and the electron count, or on
+            topology-unreachable multiplicity constraints.
+    """
+    cfg = get_config(config)
+    facts = _facts_from_mol(mol, charge, multiplicity)
+
+    if multiplicity is not None:
+        _check_multiplicity(facts, multiplicity)
+
+    scorer = Scorer(facts, cfg.scoring)
+    result = search(facts, cfg, scorer)
+
+    if charge is not None or multiplicity is not None:
+        # valence-cap breaches stay scored (least-bad state); a wrong
+        # total charge or unreachable multiplicity is a caller error
+        _atom_units, global_units = scorer._violation_units(result.state)
+        if int(global_units) > 0:
+            if (
+                facts.charge is not None
+                and int(result.state.charges.sum()) != facts.charge
+            ):
+                raise PerceptionError(
+                    f"perception could not satisfy the requested total "
+                    f"charge={charge} under the given connectivity "
+                    f"(best state has total formal charge "
+                    f"{int(result.state.charges.sum())}); no legal "
+                    f"bond-order/charge/radical assignment exists"
+                )
+            raise PerceptionError(
+                f"perception could not satisfy the requested "
+                f"multiplicity={multiplicity} under the given "
+                f"connectivity: no atom can host enough unpaired "
+                f"electrons (best state has "
+                f"{int(result.state.radicals.sum())}, needs >= "
+                f"{multiplicity - 1})"
+            )
+
+    out = _write_back(mol, facts, result)
+
+    tier = cfg.sanitize_tier
+    if tier != "off":
+        try:
+            Chem.SanitizeMol(out)
+        except Exception as exc:  # noqa: BLE001 - degrade, don't crash
+            if tier == "strict":
+                raise
+            warnings.warn(
+                f"perception output failed sanitisation ({exc}); "
+                "returning the unsanitised form",
+                stacklevel=2,
+            )
+            out = _write_back(mol, facts, result)  # fresh unsanitised copy
+    return out
+
+
+# ---------------------------------------------------------------------------
+# mol <-> facts
+# ---------------------------------------------------------------------------
+
+
+def _facts_from_mol(
+    mol: Chem.Mol, charge: int | None, multiplicity: int | None
+) -> MoleculeFacts:
+    conf = mol.GetConformer()
+    if conf is None or not conf.Is3D():
+        raise ValueError("perceive() requires a Mol with a 3D conformer")
+
+    n = mol.GetNumAtoms()
+    zs = np.array([a.GetAtomicNum() for a in mol.GetAtoms()], dtype=np.int64)
+    pos = np.array([list(conf.GetAtomPosition(i)) for i in range(n)], dtype=float)
+
+    edges = np.array(
+        [[b.GetBeginAtomIdx(), b.GetEndAtomIdx()] for b in mol.GetBonds()],
+        dtype=np.int64,
+    ).reshape(-1, 2)
+
+    if len(edges):
+        edges = np.sort(edges, axis=1)  # canonical orientation i < j
+        d = np.linalg.norm(pos[edges[:, 0]] - pos[edges[:, 1]], axis=1)
+        pt = Chem.GetPeriodicTable()
+        vdw = np.array([pt.GetRvdw(int(z)) for z in zs], dtype=float)
+        vdw_sums = vdw[edges[:, 0]] + vdw[edges[:, 1]]
+    else:
+        d = np.zeros(0, dtype=float)
+        vdw_sums = np.zeros(0, dtype=float)
+
+    return MoleculeFacts(
+        n_atoms=n,
+        atomic_numbers=zs,
+        edges=edges,
+        distances=d,
+        vdw_sums=vdw_sums,
+        valence_electrons=np.array(
+            [tables.valence_electrons(int(z)) for z in zs], dtype=np.int64
+        ),
+        electronegativity=np.array(
+            [tables.ELECTRONEGATIVITY.get(int(z), np.nan) for z in zs], dtype=float
+        ),
+        valence_caps=[tables.valence_cap(int(z), 0) for z in zs],
+        allowed_valences=[tables.valence_list(int(z)) for z in zs],
+        charge=charge,
+        multiplicity=multiplicity,
+    )
+
+
+def _check_multiplicity(facts: MoleculeFacts, multiplicity: int) -> None:
+    """Parity pre-check (spec §2.4): exists R >= mult-1 with
+    R ≡ N (mod 2), N = sum(VE) - charge."""
+    n_elec = int(facts.valence_electrons.sum()) - (facts.charge or 0)
+    r_min = multiplicity - 1
+    if r_min < 0:
+        raise PerceptionError(f"multiplicity must be >= 1, got {multiplicity}")
+    if (r_min - n_elec) % 2 != 0:
+        raise PerceptionError(
+            f"multiplicity={multiplicity} requires {r_min} unpaired "
+            f"electrons but the molecule has N={n_elec} total electrons "
+            f"(charge={facts.charge}); parity conflict"
+        )
+
+
+def _write_back(mol: Chem.Mol, facts: MoleculeFacts, result: SearchResult) -> Chem.Mol:
+    """Copy the input mol and write bond orders / charges / radicals."""
+    out = Chem.RWMol(mol)
+    for bond, order in zip(out.GetBonds(), result.state.bond_orders):
+        order = int(order)
+        bond.SetBondType(
+            {
+                1: Chem.BondType.SINGLE,
+                2: Chem.BondType.DOUBLE,
+                3: Chem.BondType.TRIPLE,
+            }[order]
+        )
+    for atom, q, rad in zip(
+        out.GetAtoms(), result.state.charges, result.state.radicals
+    ):
+        atom.SetFormalCharge(int(q))
+        atom.SetNumRadicalElectrons(int(rad))
+        atom.SetNoImplicit(True)
+        atom.SetNumExplicitHs(0)
+    return out.GetMol()
