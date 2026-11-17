@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import tables
 from .config import ScoringConfig
 from .state import MoleculeFacts, PerceptionState
 
@@ -51,16 +52,7 @@ class Scorer:
         self.edge_u = facts.edges[:, 0].astype(np.int64)
         self.edge_v = facts.edges[:, 1].astype(np.int64)
 
-        # cap components for the per-state formula in _violation_units
-        caps = np.array(
-            [np.inf if c is None else c for c in facts.valence_caps], dtype=float
-        )
-        self.has_cap = np.isfinite(caps)
-        shell = np.where(
-            (facts.atomic_numbers >= 1) & (facts.atomic_numbers <= 2), 2, 8
-        )
-        self.cap_ve = np.where(self.has_cap, self.ve, 0)
-        self.cap_shell = np.where(self.has_cap, shell - self.ve, 0)
+        self.shells = facts.shells
 
         self.allowed_valences = facts.allowed_valences
 
@@ -113,11 +105,7 @@ class Scorer:
         np.add.at(bo_sum, self.edge_v, bo)
 
         # Gate 1: valence cap
-        cap = np.where(
-            self.has_cap,
-            np.minimum(self.cap_ve - q, self.cap_shell + q),
-            np.inf,
-        )
+        cap = tables.valence_cap(self.ve, self.shells, q)
         total_valence = bo_sum + rad
         cap_units = np.maximum(total_valence - cap, 0)
 
@@ -152,9 +140,9 @@ class Scorer:
         allowed = self.allowed_valences[i]
         if not allowed:
             return []
-        if not self.has_cap[i]:
+        cap = int(tables.valence_cap(self.ve[i], self.shells[i], qi))
+        if not np.isfinite(cap):
             return list(allowed)
-        cap = int(min(self.cap_ve[i] - qi, self.cap_shell[i] + qi))
         return sorted({a for a in allowed if a <= cap} | {cap})
 
     # ------------------------------------------------------------------

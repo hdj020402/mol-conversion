@@ -150,10 +150,10 @@ def _facts_from_mol(
         valence_electrons=np.array(
             [tables.valence_electrons(int(z)) for z in zs], dtype=np.int64
         ),
+        shells=np.array([tables.shell(int(z)) for z in zs], dtype=np.int64),
         electronegativity=np.array(
             [tables.ELECTRONEGATIVITY.get(int(z), np.nan) for z in zs], dtype=float
         ),
-        valence_caps=[tables.valence_cap(int(z), 0) for z in zs],
         allowed_valences=[tables.valence_list(int(z)) for z in zs],
         charge=charge,
         multiplicity=multiplicity,

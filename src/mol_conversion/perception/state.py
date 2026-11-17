@@ -51,8 +51,8 @@ class MoleculeFacts:
         distances: (E,) float, edge lengths in Angstrom.
         vdw_sums: (E,) float, vdW radii sums per edge (seed weights).
         valence_electrons: (N,) int.
+        shells: (N,) int, cap shell per atom (2 duet / 8 octet / 0 none).
         electronegativity: (N,) float, NaN where unknown.
-        valence_caps: per-atom neutral-charge valence cap or None.
         allowed_valences: list of tuple[int, ...] per atom.
         charge: user-specified total charge (hard constraint) or None.
         multiplicity: user-specified spin multiplicity or None.
@@ -64,8 +64,8 @@ class MoleculeFacts:
     distances: np.ndarray
     vdw_sums: np.ndarray
     valence_electrons: np.ndarray
+    shells: np.ndarray
     electronegativity: np.ndarray
-    valence_caps: list[int | None]
     allowed_valences: list[tuple[int, ...]]
     charge: int | None
     multiplicity: int | None

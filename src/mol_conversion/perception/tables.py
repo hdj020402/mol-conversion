@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+import numpy as np
 from rdkit import Chem
 
 PT = Chem.GetPeriodicTable()
@@ -135,17 +136,28 @@ def valence_electrons(atomic_number: int) -> int:
     return PT.GetNOuterElecs(atomic_number)
 
 
-def valence_cap(atomic_number: int, charge: int) -> int | None:
-    """Maximum total explicit valence (bond-order sum + radical
-    electrons), or ``None`` when no analytic cap applies.
-
-    Period >= 3 has no closed form for hypervalence (the sanitize
-    acceptance tier is the backstop).
-    """
-    ve = valence_electrons(atomic_number)
+@lru_cache(maxsize=None)
+def shell(atomic_number: int) -> int:
+    """Shell capacity for the valence-cap formula: 2 (duet) for
+    H/He, 8 (octet) for Li..Ne, 0 for period >= 3 (no analytic cap —
+    the sanitize acceptance tier is the backstop)."""
     if atomic_number in _PERIOD_1:
-        return min(ve - charge, 2 - ve + charge)
-    elif atomic_number in _PERIOD_2:
-        return min(ve - charge, 8 - ve + charge)
-    else:
-        return None
+        return 2
+    if atomic_number in _PERIOD_2:
+        return 8
+    return 0
+
+
+def valence_cap(ve, shell, charge):
+    """Maximum total explicit valence (bond-order sum + radical
+    electrons): ``min(ve - charge, shell - ve + charge)``. A zero
+    ``shell`` (period >= 3) means no cap and returns ``inf``.
+    Accepts scalars (returns scalar) or equal-length arrays (returns
+    array)."""
+    ve = np.asarray(ve)
+    shell = np.asarray(shell)
+    charge = np.asarray(charge)
+    cap = np.where(shell > 0, np.minimum(ve - charge, shell - ve + charge), np.inf)
+    if ve.ndim == 0 and shell.ndim == 0 and charge.ndim == 0:
+        return int(cap) if np.isfinite(cap) else float("inf")
+    return cap

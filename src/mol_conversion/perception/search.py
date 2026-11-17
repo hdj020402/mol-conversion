@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import tables
 from .config import PerceptionConfig
 from .scoring import Scorer
 from .state import MoleculeFacts, PerceptionState
@@ -56,7 +57,6 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
         if not allowed:
             continue  # no concrete valences (metals, noble gases)
         ve = int(facts.valence_electrons[a])
-        z = int(facts.atomic_numbers[a])
         if deg[a] > max(allowed):
             continue  # over-valent: onium charges, not pi slots
         higher = [v for v in allowed if v >= deg[a]]
@@ -64,7 +64,7 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
         # spare: at an allowed valence with >= 2 electrons left
         spare = 1 if (deg[a] in allowed and ve - deg[a] >= 2) else 0
         need[a] = base + spare
-        if z in (1, 2) or (3 <= z <= 10):
+        if facts.shells[a] > 0:
             pi_cap = 8 - ve + 1 - deg[a]
             if pi_cap < 0:
                 pi_cap = 0
@@ -399,11 +399,7 @@ def _repair_ledger(scorer: Scorer, state: PerceptionState) -> None:
     np.add.at(bo_sum, scorer.edge_v, bo)
     nb = scorer.ve - state.charges - bo_sum
     rad = np.where(nb >= 0, np.mod(nb, 2), 0)
-    caps = np.where(
-        scorer.has_cap,
-        np.minimum(scorer.cap_ve - state.charges, scorer.cap_shell + state.charges),
-        np.inf,
-    )
+    caps = tables.valence_cap(scorer.ve, scorer.shells, state.charges)
     over = (bo_sum + rad) - caps
     rad = np.where(over > 0, np.maximum(rad - over, 0), rad)
 
