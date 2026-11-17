@@ -1,0 +1,58 @@
+# Perception 设计与实现笔记 (perception subpackage)
+
+> 实现日期: 2026-11-13, 审阅修订 2026-11-14。规格来源: mol-utils-shared-tests/xyzgraph-cheminf-spec.md (下称 spec) + PERCEPTION-HANDOFF.md。本文档记录实现结构、与 spec 的偏差、以及校准结论, 供后续维护与 molcast 接管线时查阅。
+
+## 1. 模块结构 (与 spec §5 一致)
+
+```
+src/mol_conversion/perception/
+├── __init__.py   # perceive(mol, charge=None, multiplicity=None, config=None) -> Mol
+├── config.py     # ScoringConfig/SearchConfig/PerceptionConfig; 预设版本化 (PRESETS["v0"])
+├── state.py      # MoleculeFacts (预编译事实) + PerceptionState (bo/q/rad)
+├── scoring.py    # Scorer: 向量化打分 + 三道合法性关 + 价态误差
+├── search.py     # top-k 最大匹配播种 + beam 精修 (含电荷对移动)
+└── tables.py     # RDKit PeriodicTable 封装 + Pauling 电负性表 (PubChem)
+```
+
+分派 (reader.py): `_read_xyz` 先 `DetermineBonds` (快路径), 抛 ValueError/RuntimeError → `DetermineConnectivity` + `perceive()` 兜底。公共 API 零变化。
+
+## 2. 范围决定: 金属不做特殊处理
+
+perception 全链路没有 metal/非金属分支 (曾移植 xyzgraph 的 metal_anion_bonus tie-break, 2026-11-14 审阅时移除)。理由: (1) 当前处理的 xyz >99.9% 不含金属; (2) 金属边界在化学上模糊 (类金属、后半过渡金属), 在判据不可靠的前提下不值得为它引入行为; (3) 金属成键以离子/配位为主, 现有共价口径的罚分体系未对它校准。金属体系按"第三周期及以下"通用路径处理 (无解析价态上限, sanitize 验收档兜底)。电负性表保持完整 (95 元素, 与 PubChem 逐条核对一致)——将来做金属支持时数据已在。
+
+## 3. 打分项相对 spec 的删减 (2026-11-17 审阅定案)
+
+spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理由:
+
+- **conjugation (144)**: spec §2.5 已定案不移植 (芳香性全权归 RDKit)。
+- **geometry (10, π×stretch)**: ref 阶梯 (.45/.39/.35) 由 C-C 标准键长导出, 对 S/重元素带偏 (S-S 单键实测比值 0.57 vs 阶梯 0.45); 无界奖励; 全量实验 geometry_weight=0 时 25 文件 0 diff——该三项判决后整链删除 (含 config 参考位与 facts 的几何字段链中 score 侧消费; distances/vdw_sums 保留, 播种 closeness 权重仍消费)。键级歧义的兜底顺序: top-k 其余 k-1 个候选 + beam + 三道硬约束 (valence/charge/multiplicity)。
+- **charge_error (10, 总电荷漂移)**: 与 violation 的总电荷 gate 读同一个数 (gate 平方放大, 此项线性), 数学上不改变任何排序, 纯死项。
+- **protonation (N/O/S 奖励 -1.5)**: 未开火的移植项 (25 文件回归中贡献恒 0); 其化学辩护 (防止质子化形态被拆成自由基) 实际由 cap+电荷 gate 硬约束提供。恢复口子: 若校准发现质子化形态被系统性误判, 重新设计时建议做成元素无关的 "q>0 且有 H 邻居" 奖励。
+
+同轮定案: violation_exponent 定死平方 (删除 config 字段)——可调陡度只影响烂状态之间的排序, "违约 vs 合法" 的鸿沟由 1000 基重保障; xyzgraph 的 "非法即 1e6 悬崖" 在本实现改为 1000×单位数² 斜坡 (1 单位 1000, 4 单位 16000), 单位数保留严重度梯度。
+
+## 4. 与 spec 的三处偏差 (实测推进, 记录于此防止回退)
+
+1. **radical 罚按原子亚加 `Σ ceil(rad_atom/2)`**: spec §2.2 说 "rad 罚只数单电子总数不分空间分布", 但平计实测 (2×2 全量扫描) 会让 4/25 文件翻向 "电荷+单自由基" 读法 (rad 总数相同的状态对失去排序, 裁决权落到搜索路径顺序, 表现为对电荷解的隐性偏置)。ceil 的定性: 它不是自旋裁决 (同键同电荷同 R 的自旋组态对在 ceil 下得分恒等, 依然盲), 而是键级赋值歧义时的 tie-break——偏好 "电子留在原子的读法" (C–N 单键+N rad2) 胜过 "劈裂读法" (C=N 双键+N/O 各 rad1)。氮宾/cm05/cm01/imino03 四个案例依赖它保住期望输出。
+2. **valence_error 立方 + 电荷感知参考价**: spec 移植 xyzgraph 的线性 gap×5。实测 charge-mismatch_05: 目标解 [C]=[O+][O-] (电荷 ~41 分) 稳定败给 "全部单键 + 自由基劈裂" 的离解式读法 (rad 罚 4 分)。改 gap³ × 6 且参考价表并入解析 cap (O⁺ 三键 = 氧鎓合法价, O⁻ 一键): gap 1 (芳环 S、onium) 罚 6, gap ≥ 2 (离解式读法标志) 罚 48+。根因: spec 权重体系继承自 xyzgraph, 而其搜索空间不含"降 π + 劈自由基"类状态, 无需防离解式读法; 我们把 radical 提为一等公民后需要配套守门罚项。
+3. **给定 charge/multiplicity 的违约 raise**: spec §2.4 只对 multiplicity 奇偶预检报错。实现加终检: 总电荷未精确达成 → PerceptionError (描述的是另一种离子); mult−1 个单电子无处安放 → PerceptionError; 价态上限违约保持软约束 (n-5bond 类无八隅合法解, 最不坏解返回, 与公用测试集路线 C 哲学一致)。reader 侧连带契约变化: "阳离子几何 + total_charge=0 必抛" 改为返回 charge=0 的最不坏解 (对应旧测试已更新)。
+
+另有两处张力取舍: 几何项参考位按键级分档 (单 .45/双 .39/叁 .35, 标准键长实测), 替代 spec 转述的单一 0.40; H/He 价态上限用 duet 公式 min(VE−q, 2−VE+q) (H⁻ 成键被排除——键合氢化物是配位语义, 属金属/配位范畴, 见 §2), 由此产生的行为变化: 乙基铵几何强行中性化时, 旧版输出 [NH3+][H-·] (平值 cap 2 放水出的"合法"读法), 现版返回带奇偶违约的中性最不坏解 (已穷证该输入在固定骨架下无零违约读法)。
+
+## 5. 搜索空间
+
+- 播种: `_slot_count` (need + spare, 第一/二周期 pi-cap 约束) → 仅两端皆有槽位的键入候选 → 最大基数贪心 + drop-one 扰动 top-k 枚举 (k=8)。低基数匹配不播 (曾引入导致离解式读法入种子空间, 已撤)。
+- 给 charge 时 `_balance_charges` 贪心闭合电子账 (负电高 EN、正电低 EN), rad 取槽位读法 (奇偶相容时保留)。
+- beam (仅当最优种子含违约时启动): 单边 ±1、电子守恒交换 (降违规键 + 升缺口键, spec §4.2.1 A/B 类)、电荷对移动 (相邻原子 +1/−1, ozone 式 onium 修复; charge-mismatch_05 目标解的唯一入口)。修复时 rad 层级取价差最小且 ≤2。
+- 合法性三道关 (scoring `_violation_units`): 价态上限 (第一/二周期公式, 含 rad 占额度) / 原子电子账奇偶 / 非负; 外加总电荷与 multiplicity 下界两道全局关。
+
+## 6. 校准结论 (scripts/calibrate_perception.py, 2026-11-13)
+
+radical_weight ∈ {1.0 … 4.0} × charge 罚形状 ∈ {quadratic, linear, hybrid} 共 18 组: 全部 25/25 组成一致、两解剖案例达标、O₂ 三线态可达、15/25 可过全量 sanitize (不过的 10 个为 n-5bond/oxygen-valence 类——拓扑本身无八隅合法解, 属预期)。默认预设 v0 (w=2.0, quadratic) 处于平坦区中心。core_gcn1 对照抽样 (spec 任务 5) 未执行, 留作 molcast 接管线时的回归项。
+
+## 7. 已知边界
+
+- 拉伸真实键 (过渡态/IRC): DetermineConnectivity 拒键 (spec §2.1 残余边界)。
+- 第三周期及以下 (含金属) 无解析价态上限: sanitize 验收档兜底。
+- 乙基铵类"矛盾电荷输入"返回带违约的最不坏解 (见 §3 末段), 是否升级为报错待定。
+- RDKit 默认芳香模型与严格 4n+2 在 porphyrin 类大环有分歧: 按"固定 RDKit 口径"接受 (spec §2.5)。

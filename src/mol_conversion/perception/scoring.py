@@ -1,32 +1,29 @@
 """Vectorised scoring for perception states.
 
-Following xyzgraph's ``ScoringArrays`` design: per-molecule arrays are
-precompiled once, and scoring a state is a handful of numpy operations.
-Lower score is better.
+Per-molecule arrays are precompiled once; scoring a state is a handful
+of numpy operations. Lower score is better.
 
-Terms (spec §3, conjugation term dropped per §2.5; radical term new):
+Terms (weight, per-unit semantics):
 
 =========================  ========  =====================================
-term                        weight    semantics
-=========================  ========  =====================================
-violation                    1000    valence-cap breaches, charge
-                                     "impossible" (squared amplification)
-protonation                  -1.5    reward per protonated N/O/S (q>0
-                                     with H neighbour)
-formal_charge                 10     per-atom q penalty (shape-configurable)
+violation                    1000    legality-gate breaches, squared per
+                                     unit (see _violation_units)
+formal_charge                 10     per-atom charge penalty
+                                     (shape-configurable)
 charged_atoms                 10     charged-site count
-charge_error                  10     total-charge drift per unit
 electronegativity              2     charge on the wrong element
-valence_error                  5     off-valence soft penalty
-geometry                      10     pi bonds on stretched bonds penalised
-radical                        2     per unpaired electron (new)
-invalid                     1e6     non-representable states
+valence_error                  6     cubic distance to the nearest
+                                     reachable valence
+radical                        2     ceil(rad/2) per atom
 =========================  ========  =====================================
 
-State legality gates (scored as violations, not exceptions):
-(1) valence cap ``bond_order_sum + rad <= cap`` (period 1/2);
+Legality gates (scored as violation units, never exceptions — the
+least-bad state is always returnable):
+(1) valence cap ``bond_order_sum + rad <= cap`` (periods 1-2);
 (2) atom electron-ledger parity ``rad ≡ VE - q - BO (mod 2)``;
-(3) ledger non-negativity ``VE - q - BO >= rad``.
+(3) ledger non-negativity ``VE - q - BO >= rad``;
+(4) total charge equals the target when one is given;
+(5) total radicals >= multiplicity - 1 when one is given.
 """
 
 from __future__ import annotations
@@ -35,9 +32,6 @@ import numpy as np
 
 from .config import ScoringConfig
 from .state import MoleculeFacts, PerceptionState
-
-# Elements participating in the protonation / EN special rules.
-_PROTONATION_ELEMENTS = frozenset((7, 8, 16))  # N, O, S
 
 
 class Scorer:
@@ -69,24 +63,9 @@ class Scorer:
         self.cap_shell = np.where(self.has_cap, shell - self.ve, 0)
 
         self.allowed_valences = facts.allowed_valences
-        self.d_ratio = facts.distances / np.where(
-            facts.vdw_sums > 0, facts.vdw_sums, 1.0
-        )
 
         self.chi_lo = cfg.chi_lo
         self.chi_hi = cfg.chi_hi
-
-        self.protonation_eligible = np.isin(
-            facts.atomic_numbers, list(_PROTONATION_ELEMENTS)
-        )
-        is_h = facts.atomic_numbers == 1
-        h_neighbours = np.zeros(n, dtype=np.int64)
-        for u, v in facts.edges:
-            if is_h[v]:
-                h_neighbours[u] += 1
-            if is_h[u]:
-                h_neighbours[v] += 1
-        self.h_neighbours = h_neighbours
 
         self.charge_target = facts.charge
 
@@ -96,14 +75,6 @@ class Scorer:
 
         self.n = n
         self.e = e
-        # geometry reference per bond order (single/double/triple)
-        self._ref = np.array(
-            [
-                cfg.geometry_reference_single,
-                cfg.geometry_reference_double,
-                cfg.geometry_reference_triple,
-            ]
-        )
 
         self._charge_shape = cfg.charge_penalty_shape
 
@@ -129,8 +100,8 @@ class Scorer:
         """Return (per-atom violation units, charge_impossible_units).
 
         Violation units combine the valence cap, ledger parity, ledger
-        non-negativity, and total-charge constraints, each in integer
-        units of severity (spec §3 three gates + §2.4 charge terms).
+        non-negativity, total-charge and multiplicity constraints, each
+        in integer units of severity.
         """
         bo = state.bond_orders
         q = state.charges
@@ -199,17 +170,13 @@ class Scorer:
 
         atom_units, global_units = self._violation_units(state)
         violation = float(atom_units.sum() + global_units)
-        score = cfg.violation_weight * (violation**cfg.violation_exponent)
+        score = cfg.violation_weight * violation**2
 
         # --- formal charge / charged sites --------------------------------
         charge_pen = self._charge_penalty(q)
         score += cfg.formal_charge_weight * float(charge_pen.sum())
         charged = q != 0
         score += cfg.charged_atoms_weight * int(charged.sum())
-
-        # --- total charge drift (soft echo of the hard constraint) --------
-        if self.charge_target is not None:
-            score += cfg.charge_error_weight * abs(int(q.sum()) - self.charge_target)
 
         # --- electronegativity ---------------------------------------------
         chi = self.chi
@@ -220,10 +187,6 @@ class Scorer:
             + pos * np.clip(chi - self.chi_lo, 0, None)
         )
         score += cfg.electronegativity_weight * float(en_cost.sum())
-
-        # protonated N/O/S reward
-        protonated = self.protonation_eligible & (q > 0) & (self.h_neighbours > 0)
-        score -= 1.5 * int(protonated.sum())
 
         # --- valence_error: distance to the nearest reachable valence -------
         # (charge-aware reference — see _eff_valences)
@@ -241,14 +204,6 @@ class Scorer:
             # "atomised" reading the cap/parity gates cannot catch
             ve_err[i] = gap**3
         score += cfg.valence_error_weight * int(ve_err.sum())
-
-        # --- geometry: pi content on bonds longer than their order's
-        # reference d_ratio is penalised (shorter is rewarded)
-        ref = self._ref[np.clip(bo, 1, 3) - 1]
-        stretch = self.d_ratio - ref
-        pi_content = bo - 1
-        geo = float(np.sum(pi_content * stretch))
-        score += cfg.geometry_weight * geo
 
         # --- radicals: ceil(rad/2) per atom — same-atom diradical costs the
         # same as a lone single radical (fate ladder; see docs)
@@ -277,25 +232,12 @@ class Scorer:
             neg * np.clip(self.chi_hi - chi, 0, None)
             + pos * np.clip(chi - self.chi_lo, 0, None)
         )
-        ref = self._ref[np.clip(bo, 1, 3) - 1]
-        stretch = self.d_ratio - ref
-        pi_content = bo - 1
-
         return {
             "violation": cfg.violation_weight
-            * float((atom_units.sum() + global_units) ** cfg.violation_exponent),
+            * float((atom_units.sum() + global_units) ** 2),
             "formal_charge": cfg.formal_charge_weight * float(charge_pen.sum()),
             "charged_atoms": cfg.charged_atoms_weight * int((q != 0).sum()),
-            "charge_error": (
-                cfg.charge_error_weight * abs(int(q.sum()) - self.charge_target)
-                if self.charge_target is not None
-                else 0.0
-            ),
             "electronegativity": cfg.electronegativity_weight * float(en_cost.sum()),
-            "protonation_reward": -1.5
-            * int(
-                (self.protonation_eligible & (q > 0) & (self.h_neighbours > 0)).sum()
-            ),
             "valence_error": cfg.valence_error_weight
             * int(
                 sum(
@@ -310,6 +252,5 @@ class Scorer:
                     for i, _av in enumerate(self.allowed_valences)
                 )
             ),
-            "geometry": cfg.geometry_weight * float(np.sum(pi_content * stretch)),
             "radical": cfg.radical_weight * float(np.ceil(rad / 2.0).sum()),
         }

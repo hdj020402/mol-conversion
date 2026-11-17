@@ -1,11 +1,10 @@
 """XYZ-geometry perception: bond orders, formal charges, radicals.
 
 ``perceive`` assigns integer bond orders, per-atom formal charges and
-radical-electron counts on a Mol with 3D conformer and skeleton
+radical-electron counts on a Mol with a 3D conformer and skeleton
 connectivity, by minimising an explicit scoring function over the
-electron-ledger state space.  The fallback path for structures
-RDKit's ``DetermineBonds`` cannot solve; design notes in
-docs/perception-notes.md."""
+electron-ledger state space. Design notes: docs/perception-notes.md.
+"""
 
 from __future__ import annotations
 
@@ -162,8 +161,8 @@ def _facts_from_mol(
 
 
 def _check_multiplicity(facts: MoleculeFacts, multiplicity: int) -> None:
-    """Parity pre-check (spec §2.4): exists R >= mult-1 with
-    R ≡ N (mod 2), N = sum(VE) - charge."""
+    """Parity pre-check: exists R >= mult-1 with R ≡ N (mod 2),
+    where N = sum(VE) - charge."""
     n_elec = int(facts.valence_electrons.sum()) - (facts.charge or 0)
     r_min = multiplicity - 1
     if r_min < 0:

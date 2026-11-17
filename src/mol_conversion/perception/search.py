@@ -1,9 +1,8 @@
 """Seeding and beam refinement for the perception search.
 
-Seeding: top-k pi-slot matchings (near-tied matchings all get scored,
-unlike xyzgraph's unique optimum).  Beam: repair pass for seeds that
-still carry violations — bond-order moves, exchanges, and charge-pair
-moves; only runs when needed.
+Seeding: top-k pi-slot matchings (near-tied matchings all get scored).
+Beam: repair pass for seeds that still carry violations — bond-order
+moves, exchanges, and charge-pair moves; only runs when needed.
 """
 
 from __future__ import annotations
@@ -44,10 +43,9 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
     """Pi-slot count per atom under the all-single-bond neutral reading:
     ``need = min{v in allowed : v >= degree} - degree``, plus one spare
     slot when the atom sits on an allowed valence with >= 2 valence
-    electrons left (lone pair donatable into an onium pi bond, e.g.
-    nitro N⁺=O).  Over-valent atoms get 0 (onium charges handle them);
-    period-1/2 atoms are capped at ``8 - VE + 1 - degree`` so leftover
-    electrons keep octet room for parity repair."""
+    electrons left (lone pair donatable into an onium pi bond).
+    Over-valent atoms get 0 (onium charges handle them); period-1/2
+    atoms are capped at ``8 - VE + 1 - degree``."""
     deg = np.zeros(facts.n_atoms, dtype=np.int64)
     for i, j in facts.edges:
         deg[i] += 1

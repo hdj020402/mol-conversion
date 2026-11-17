@@ -1,8 +1,7 @@
 """Configuration objects for the perception subpackage.
 
-All scoring weights, penalty shapes and search parameters.  Defaults
-are the preset ``"v0"``; calibrated presets are versioned in
-``PRESETS``.
+All scoring weights, penalty shapes and search parameters. Defaults are
+the preset ``"v0"``; calibrated presets are versioned in ``PRESETS``.
 """
 
 from __future__ import annotations
@@ -16,19 +15,14 @@ SanitizeTier = Literal["off", "check", "strict"]
 
 @dataclass(frozen=True)
 class ScoringConfig:
-    """Scoring weights and shapes (lower score is better).  Weights
-    follow xyzgraph's cheminf defaults; deviation notes in
-    docs/perception-notes.md."""
+    """Scoring weights and shapes (lower score is better)."""
 
     violation_weight: float = 1000.0
-    violation_exponent: float = 2.0
 
     formal_charge_weight: float = 10.0
     charged_atoms_weight: float = 10.0
-    charge_error_weight: float = 10.0
     electronegativity_weight: float = 2.0
     valence_error_weight: float = 6.0
-    geometry_weight: float = 10.0
     radical_weight: float = 2.0
 
     # per-atom charge penalty: q² (default) / |q| / max(q², |q|)
@@ -37,11 +31,6 @@ class ScoringConfig:
     # EN window anchors: negative charge free at chi_hi, positive at chi_lo
     chi_lo: float = 2.5
     chi_hi: float = 3.5
-
-    # expected d / vdw_sum per bond order (single/double/triple)
-    geometry_reference_single: float = 0.45
-    geometry_reference_double: float = 0.39
-    geometry_reference_triple: float = 0.35
 
 
 @dataclass(frozen=True)

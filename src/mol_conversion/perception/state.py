@@ -1,26 +1,16 @@
 """Electron-accounting state for the perception search.
 
-The state space (spec §2.2 unified formulation): under the
-all-single-bond skeleton, each atom's valence deficit is a pool of
-*unpaired electrons*.  Each unpaired electron has three fates:
+Under the all-single-bond skeleton, each atom's valence deficit is a
+pool of unpaired electrons with three fates: pair with a neighbour's
+(pi bond, order +1), pair with a same-atom electron (lone pair), or
+stay unpaired (radical). A ``PerceptionState`` records the searched
+variables — bond orders per edge, per-atom charges, per-atom radical
+counts; lone pairs and the full electron ledger are derived:
 
-1. pair with an unpaired electron on a bonded neighbour → pi bond
-   (bond order +1);
-2. pair with another unpaired electron on the same atom → lone pair;
-3. stay unpaired → radical electron.
+    VE - q - bond_order_sum = nb_total = 2 * lone_pairs + rad
+    => rad ≡ nb_total (mod 2) and nb_total >= rad
 
-A ``PerceptionState`` therefore records, per atom: bond orders (per
-skeleton edge), radical-electron count, and formal charge.  Lone pairs
-and the rest of the electron ledger are *derived* quantities, not
-searched.  The atom-level electron ledger is closed by construction:
-
-    VE - q - bond_order_sum = nb_total   (electrons not in bonds)
-    nb_total = 2 * lone_pairs + rad
-    => rad ≡ nb_total (mod 2)  and  nb_total >= rad
-
-so states are validated against this parity/non-negativity rule plus
-the valence cap (tables.valence_cap) — three independent gates (spec
-§3).
+which is the parity/non-negativity rule the Scorer enforces.
 """
 
 from __future__ import annotations
@@ -59,11 +49,10 @@ class MoleculeFacts:
         atomic_numbers: (N,) int.
         edges: (E, 2) int, skeleton edges (i < j).
         distances: (E,) float, edge lengths in Angstrom.
-        vdw_sums: (E,) float, vdW radii sums per edge (geometry term).
+        vdw_sums: (E,) float, vdW radii sums per edge (seed weights).
         valence_electrons: (N,) int.
         electronegativity: (N,) float, NaN where unknown.
-        valence_caps: (N,) int or None-entry list, per-atom cap at
-            neutral charge (period-1/2 elements only); None elsewhere.
+        valence_caps: per-atom neutral-charge valence cap or None.
         allowed_valences: list of tuple[int, ...] per atom.
         charge: user-specified total charge (hard constraint) or None.
         multiplicity: user-specified spin multiplicity or None.
