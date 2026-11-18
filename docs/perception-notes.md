@@ -53,6 +53,6 @@ radical_weight ∈ {1.0 … 4.0} × charge 罚形状 ∈ {quadratic, linear, hyb
 ## 7. 已知边界
 
 - 拉伸真实键 (过渡态/IRC): DetermineConnectivity 拒键 (spec §2.1 残余边界)。
-- 第三周期及以下 (含金属) 无解析价态上限: sanitize 验收档兜底。
+- 3+ 周期的 cap 语义: shell=18 统一公式后, 右支 (18−VE+q) 对现实电荷不 binding, cap 退化为电子账上界 (与 Gate 3 重合); 这些元素的真实价态精度仍由 valence_error + sanitize 验收档提供。高氯酸 (Cl 7 键) / 硫酸 (S 6 键) 落在电子账上界, 与真实超价态一致。
 - 乙基铵类"矛盾电荷输入"返回带违约的最不坏解 (见 §3 末段), 是否升级为报错待定。
 - RDKit 默认芳香模型与严格 4n+2 在 porphyrin 类大环有分歧: 按"固定 RDKit 口径"接受 (spec §2.5)。
