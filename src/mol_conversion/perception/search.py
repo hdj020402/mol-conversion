@@ -64,11 +64,10 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
         # spare: at an allowed valence with >= 2 electrons left
         spare = 1 if (deg[a] in allowed and ve - deg[a] >= 2) else 0
         need[a] = base + spare
-        if facts.shells[a] > 0:
-            pi_cap = 8 - ve + 1 - deg[a]
-            if pi_cap < 0:
-                pi_cap = 0
-            need[a] = min(need[a], pi_cap)
+        pi_cap = facts.shells[a] - ve + 1 - deg[a]
+        if pi_cap < 0:
+            pi_cap = 0
+        need[a] = min(need[a], pi_cap)
     return need
 
 

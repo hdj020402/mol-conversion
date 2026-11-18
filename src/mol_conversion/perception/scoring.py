@@ -141,8 +141,6 @@ class Scorer:
         if not allowed:
             return []
         cap = int(tables.valence_cap(self.ve[i], self.shells[i], qi))
-        if not np.isfinite(cap):
-            return list(allowed)
         return sorted({a for a in allowed if a <= cap} | {cap})
 
     # ------------------------------------------------------------------

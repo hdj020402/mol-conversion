@@ -138,26 +138,25 @@ def valence_electrons(atomic_number: int) -> int:
 
 @lru_cache(maxsize=None)
 def shell(atomic_number: int) -> int:
-    """Shell capacity for the valence-cap formula: 2 (duet) for
-    H/He, 8 (octet) for Li..Ne, 0 for period >= 3 (no analytic cap —
-    the sanitize acceptance tier is the backstop)."""
+    """Valence-shell electron capacity: 2 (H/He), 8 (Li..Ne), 18 for
+    period >= 3 — main-group bonding involves at most ns/np/nd, so the
+    layer cap 2n² is truncated at the d block; f participation is out
+    of scope."""
     if atomic_number in _PERIOD_1:
         return 2
     if atomic_number in _PERIOD_2:
         return 8
-    return 0
+    return 18
 
 
 def valence_cap(ve, shell, charge):
     """Maximum total explicit valence (bond-order sum + radical
-    electrons): ``min(ve - charge, shell - ve + charge)``. A zero
-    ``shell`` (period >= 3) means no cap and returns ``inf``.
-    Accepts scalars (returns scalar) or equal-length arrays (returns
-    array)."""
+    electrons): ``min(ve - charge, shell - ve + charge)``. Accepts
+    scalars (returns scalar) or equal-length arrays (returns array)."""
     ve = np.asarray(ve)
     shell = np.asarray(shell)
     charge = np.asarray(charge)
-    cap = np.where(shell > 0, np.minimum(ve - charge, shell - ve + charge), np.inf)
+    cap = np.minimum(ve - charge, shell - ve + charge)
     if ve.ndim == 0 and shell.ndim == 0 and charge.ndim == 0:
-        return int(cap) if np.isfinite(cap) else float("inf")
+        return int(cap)
     return cap

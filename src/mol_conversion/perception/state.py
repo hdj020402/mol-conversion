@@ -51,7 +51,7 @@ class MoleculeFacts:
         distances: (E,) float, edge lengths in Angstrom.
         vdw_sums: (E,) float, vdW radii sums per edge (seed weights).
         valence_electrons: (N,) int.
-        shells: (N,) int, cap shell per atom (2 duet / 8 octet / 0 none).
+        shells: (N,) int, valence-shell capacity per atom (2/8/18).
         electronegativity: (N,) float, NaN where unknown.
         allowed_valences: list of tuple[int, ...] per atom.
         charge: user-specified total charge (hard constraint) or None.
