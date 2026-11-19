@@ -42,11 +42,12 @@ def _bonded_pair_weights(
 
 def _slot_count(facts: MoleculeFacts) -> np.ndarray:
     """Pi-slot count per atom under the all-single-bond neutral reading:
-    ``need = min{v in allowed : v >= degree} - degree``, plus one spare
-    slot when the atom sits on an allowed valence with >= 2 valence
-    electrons left (lone pair donatable into an onium pi bond).
-    Over-valent atoms get 0 (onium charges handle them); period-1/2
-    atoms are capped at ``8 - VE + 1 - degree``."""
+    ``need = min{v in allowed : v >= degree} - degree``, plus one slot
+    per donatable lone pair (``(ve - degree) // 2`` when the atom sits
+    on an allowed valence — nitro N⁺=O and sulfate-like S both enter
+    through this). Over-valent atoms get 0 (onium charges handle
+    them); period-1/2 atoms are capped at ``shell - ve + 1 - degree``
+    so leftover electrons keep octet room for parity repair."""
     deg = np.zeros(facts.n_atoms, dtype=np.int64)
     for i, j in facts.edges:
         deg[i] += 1
@@ -61,8 +62,7 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
             continue  # over-valent: onium charges, not pi slots
         higher = [v for v in allowed if v >= deg[a]]
         base = min(higher) - deg[a] if higher else 0
-        # spare: at an allowed valence with >= 2 electrons left
-        spare = 1 if (deg[a] in allowed and ve - deg[a] >= 2) else 0
+        spare = (ve - deg[a]) // 2 if deg[a] in allowed else 0
         need[a] = base + spare
         pi_cap = facts.shells[a] - ve + 1 - deg[a]
         if pi_cap < 0:
@@ -73,34 +73,40 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
 
 def enumerate_top_matchings(
     pair_weights: dict[Pair, float],
-    slot_atoms: list[int],
+    slots: np.ndarray,
     k: int,
 ) -> list[list[Pair]]:
-    """Best-first enumeration of matchings over ``slot_atoms``, maximum
-    cardinality first then by total weight, bounded to ``k`` results.
+    """Best-first enumeration of slot-capacity matchings over the bonded
+    pairs, maximum total pairs first then by total weight, bounded to
+    ``k`` results.  Each atom can be matched ``slots[a]`` times (one
+    slot per matched pair), and the same pair can appear twice — two
+    pairs on one edge are how a triple bond enters the seed space.
     Only pairs with slots on both atoms are candidates (H never has
     slots)."""
-    slot_set = set(slot_atoms)
+    capacity = {int(a): int(s) for a, s in enumerate(slots) if s > 0}
     candidates = sorted(
         ((i, j), w)
         for (i, j), w in pair_weights.items()
-        if i in slot_set and j in slot_set and pair_weights.get((i, j), 0.0) > 0.0
+        if i in capacity and j in capacity and w > 0.0
     )
     candidates.sort(key=lambda kv: -kv[1])
     results: list[list[Pair]] = []
-    seen: set[frozenset[Pair]] = set()
+    seen: set[tuple[Pair, ...]] = set()
 
     def greedy(forced: list[Pair], banned: Pair | None) -> list[Pair]:
-        used = {a for p in forced for a in p}
-        out = list(forced)
+        remaining = dict(capacity)
+        out: list[Pair] = []
+        for i, j in forced:
+            remaining[i] -= 1
+            remaining[j] -= 1
+            out.append((i, j))
         for (i, j), _w in candidates:
             if (i, j) == banned:
                 continue
-            if i in used or j in used:
-                continue
-            used.add(i)
-            used.add(j)
-            out.append((i, j))
+            while remaining.get(i, 0) > 0 and remaining.get(j, 0) > 0:
+                remaining[i] -= 1
+                remaining[j] -= 1
+                out.append((i, j))
         return out
 
     def weight(matching: list[Pair]) -> float:
@@ -112,20 +118,19 @@ def enumerate_top_matchings(
         frontier.append((-weight(first), -len(first), first))
     else:
         return results
-    best_card = len(first)
 
     while frontier and len(results) < k:
         _, _, matching = heapq.heappop(frontier)
-        key = frozenset(matching)
+        key = tuple(sorted(matching))
         if key in seen:
             continue
         seen.add(key)
         results.append(matching)
-        for drop in list(matching):
+        for drop in sorted(set(matching)):
             rest = [p for p in matching if p != drop]
             new = greedy(rest, drop)
-            newkey = frozenset(new)
-            if newkey in seen or len(new) > best_card:
+            newkey = tuple(sorted(new))
+            if newkey in seen or len(new) > len(matching):
                 continue
             heapq.heappush(frontier, (-weight(new), -len(new), new))
 
@@ -429,10 +434,7 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
     carries violations; return the overall best state."""
     pair_weights = _bonded_pair_weights(facts)
     slots = _slot_count(facts)
-    slot_atoms = [int(a) for a in np.where(slots > 0)[0]]
-    matchings = enumerate_top_matchings(
-        pair_weights, slot_atoms, cfg.search.topk_starts
-    )
+    matchings = enumerate_top_matchings(pair_weights, slots, cfg.search.topk_starts)
     if not matchings:
         matchings = [[]]  # all-single-bond seed
 
