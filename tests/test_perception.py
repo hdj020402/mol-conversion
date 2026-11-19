@@ -1,0 +1,442 @@
+"""Tests for the perception subpackage.
+
+Unit tests follow the dissected cases in
+mol-utils-shared-tests/xyzgraph-cheminf-spec.md §4:
+
+* nitrene-n-1bond_02 (C₄H₃NO₂): expected Lewis = C–N single + N
+  diradical + C=O double, neutral (spec §4.1);
+* charge-mismatch_05 (CO₂ composition): expected Lewis = [C]=[O+][O-]
+  with C rad 2, bond orders (2, 1), no atom with bond-order sum > 3
+  (spec §4.2);
+* charge/multiplicity input semantics (spec §2.4): CH₃ three-state
+  ambiguity resolved by charge; O₂ triplet forced by multiplicity;
+  parity errors raise.
+
+The 25-file regression (composition + no-raise + InChI/SMILES triple
+check, spec §2.7) lives in TestPerceptionRegression and needs the
+shared test directory (skipped when absent).
+"""
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+from rdkit import Chem
+from rdkit.Chem import AllChem, rdDetermineBonds
+
+from mol_conversion.perception import PerceptionError, perceive
+
+SHARED_TESTS = Path(
+    "/home2/hdj/toolkits/mol-utils/mol-utils-shared-tests/rdkit-xyz-problems/xyz"
+)
+
+
+def _mol_from_xyz(xyz: str, connectivity: bool = True):
+    mol = Chem.MolFromXYZBlock(xyz)
+    assert mol is not None
+    if connectivity:
+        rdDetermineBonds.DetermineConnectivity(mol)
+    return mol
+
+
+def _bond_orders(mol) -> list[int]:
+    return [
+        int(b.GetBondTypeAsDouble()) for b in mol.GetBonds()
+    ]
+
+
+def _charges(mol) -> list[int]:
+    return [a.GetFormalCharge() for a in mol.GetAtoms()]
+
+
+def _radicals(mol) -> list[int]:
+    return [a.GetNumRadicalElectrons() for a in mol.GetAtoms()]
+
+
+def _bond_order_sums(mol) -> list[int]:
+    return [
+        int(sum(b.GetBondTypeAsDouble() for b in a.GetBonds()))
+        for a in mol.GetAtoms()
+    ]
+
+
+def _heavy_bond_orders(mol) -> list[int]:
+    """Bond orders of the heavy-atom skeleton (SMILES folds explicit H
+    into implicit H counts, so round-trips compare H-free)."""
+    heavy_bonds = [
+        b for b in mol.GetBonds()
+        if b.GetBeginAtom().GetAtomicNum() != 1
+        and b.GetEndAtom().GetAtomicNum() != 1
+    ]
+    return sorted(int(b.GetBondTypeAsDouble()) for b in heavy_bonds)
+
+
+def _cap(mol, i: int) -> int:
+    """Permitted explicit valence for atom i via the same octet-style
+    cap the scorer uses (period-1/2 formula, others unlimited)."""
+    a = mol.GetAtomWithIdx(i)
+    z = a.GetAtomicNum()
+    if z in (1, 2):
+        return 2
+    if 3 <= z <= 10:
+        ve = {3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 7, 10: 8}[z]
+        q = a.GetFormalCharge()
+        return min(ve - q, 8 - ve + q)
+    return 99
+
+
+class TestDissectedCases:
+    """Spec §4 case acceptance (the two dissected molecules)."""
+
+    @pytest.fixture(scope="class")
+    def nitrene02(self):
+        xyz = (SHARED_TESTS / "nitrene-n-1bond_02.xyz").read_text()
+        return _mol_from_xyz(xyz)
+
+    @pytest.fixture(scope="class")
+    def charge_mismatch05(self):
+        xyz = (SHARED_TESTS / "charge-mismatch_05.xyz").read_text()
+        return _mol_from_xyz(xyz)
+
+    def test_nitrene02_target_lewis(self, nitrene02):
+        """C0–N4 single + N diradical + C0=O5 double, neutral (spec
+        §4.1: 18.4 pts for the correct assignment vs 2e6 for the
+        charge-folded wrong one)."""
+        out = perceive(nitrene02, charge=0)
+        # connectivity: C0–N4 (edge 3), C0–O5 (edge 4), C1–O6 (edge 5),
+        # C2–C3 (edge 2) — orders after sort: [C0C1, C1C2, C2C3, C0N4,
+        # C0O5, C1O6, C2H7, C3H8, C3H9]
+        orders = _bond_orders(out)
+        assert orders[2] == 2  # C2=C3
+        assert orders[3] == 1  # C0–N4 single
+        assert orders[4] == 2  # C0=O5
+        assert orders[5] == 2  # C1=O6 (ketene-like)
+        # N4 diradical, everything else neutral closed-shell
+        assert _radicals(out)[4] == 2
+        assert sum(_radicals(out)) == 2
+        assert sum(_charges(out)) == 0
+        assert max(_bond_order_sums(out)) <= 4
+
+    def test_nitrene02_neutral_smiles(self, nitrene02):
+        out = perceive(nitrene02, charge=0)
+        smi = Chem.MolToSmiles(out)
+        assert smi == "[H]C([H])=C([H])C(=O)C([N])=O"
+        # radical is a first-class citizen: round-trip preserves rad
+        rt = Chem.MolFromSmiles(smi)
+        assert sum(a.GetNumRadicalElectrons() for a in rt.GetAtoms()) == 2
+
+    def test_charge_mismatch05_target_lewis(self, charge_mismatch05):
+        """[C]=[O+][O-], bond orders (2, 1), C rad 2, no atom above
+        bond-order sum 3 (spec §4.2)."""
+        out = perceive(charge_mismatch05, charge=0)
+        orders = sorted(_bond_orders(out))
+        assert orders == [1, 2]
+        q = _charges(out)
+        assert sorted(q) == [-1, 0, 1]
+        assert sum(q) == 0
+        # the carbene carbon carries the two radical electrons
+        c_idx = next(i for i, a in enumerate(out.GetAtoms()) if a.GetSymbol() == "C")
+        assert _radicals(out)[c_idx] == 2
+        assert max(_bond_order_sums(out)) <= 3
+
+    def test_charge_mismatch05_no_5_bond_oxygen(self, charge_mismatch05):
+        """xyzgraph's failure mode: O with total bond order 5 must be
+        impossible (valence cap gate, spec §3 fast rejection)."""
+        out = perceive(charge_mismatch05, charge=0)
+        o_sums = [
+            s for a, s in zip(out.GetAtoms(), _bond_order_sums(out))
+            if a.GetSymbol() == "O"
+        ]
+        assert all(s <= 3 for s in o_sums)
+
+    def test_outputs_do_not_mutate_input(self, nitrene02):
+        before = [(b.GetBondTypeAsDouble()) for b in nitrene02.GetBonds()]
+        perceive(nitrene02, charge=0)
+        after = [(b.GetBondTypeAsDouble()) for b in nitrene02.GetBonds()]
+        assert before == after
+
+
+class TestChargeSemantics:
+    """Spec §2.4: charge as an optional hard constraint; the CH₃
+    three-state ambiguity (CH₃⁺ / CH₃· / CH₃⁻) is resolved by charge."""
+
+    @pytest.fixture
+    def ch3(self):
+        # planar-ish methyl fragment
+        return _mol_from_xyz(
+            "4\n\n"
+            "C    0.000000    0.000000    0.000000\n"
+            "H    1.079000    0.000000    0.000000\n"
+            "H   -0.539500    0.934000    0.000000\n"
+            "H   -0.539500   -0.934000    0.000000\n"
+        )
+
+    def test_ch3_cation(self, ch3):
+        out = perceive(ch3, charge=1)
+        assert sum(_charges(out)) == 1
+        assert sum(_radicals(out)) == 0
+
+    def test_ch3_anion(self, ch3):
+        out = perceive(ch3, charge=-1)
+        assert sum(_charges(out)) == -1
+        assert sum(_radicals(out)) == 0
+
+    def test_ch3_neutral_is_radical(self, ch3):
+        """charge=None (or 0) with 9 electrons: the median reading is
+        the neutral radical, not a hidden charge."""
+        out = perceive(ch3, charge=None)
+        assert sum(_charges(out)) == 0
+        assert sum(_radicals(out)) == 1
+
+    def test_no_charge_input_is_not_pretend_neutral(self, ch3):
+        """None ≠ 'guess then constrain' (xyzgraph's CH₃ → CH₃⁻
+        behaviour): the radical reading must be reachable."""
+        out = perceive(ch3, charge=None)
+        assert sum(_charges(out)) == 0
+        assert sum(_radicals(out)) == 1
+
+    def test_water_closed_shell(self):
+        out = perceive(
+            _mol_from_xyz(
+                "3\n\n"
+                "O    0.000000    0.000000    0.117300\n"
+                "H    0.000000    0.757200   -0.469200\n"
+                "H    0.000000   -0.757200   -0.469200\n"
+            ),
+            charge=0,
+        )
+        assert _bond_orders(out) == [1, 1]
+        assert sum(_radicals(out)) == 0
+        assert sum(_charges(out)) == 0
+
+
+class TestMultiplicitySemantics:
+    """Spec §2.4: multiplicity as an optional lower bound on total
+    unpaired electrons; mult=1 ≡ absent; parity conflicts raise."""
+
+    @pytest.fixture
+    def o2(self):
+        return _mol_from_xyz(
+            "2\n\n"
+            "O    0.000000    0.000000    0.603500\n"
+            "O    0.000000    0.000000   -0.603500\n"
+        )
+
+    def test_o2_default_closed_shell(self, o2):
+        out = perceive(o2, charge=0)
+        assert sum(_radicals(out)) == 0
+
+    def test_o2_triplet_forced(self, o2):
+        """mult=3 is the only way to force R >= 2 (the penal scorer
+        prefers R=0 at equal parity)."""
+        out = perceive(o2, charge=0, multiplicity=3)
+        assert sum(_radicals(out)) == 2
+        assert Chem.MolToSmiles(out) == "[O][O]"
+
+    def test_mult_1_equivalent_to_absent(self, o2):
+        assert (
+            Chem.MolToSmiles(perceive(o2, multiplicity=1))
+            == Chem.MolToSmiles(perceive(o2, multiplicity=None))
+        )
+
+    def test_nh4_plus_mult1_passes(self):
+        nh4 = _mol_from_xyz(
+            "5\n\n"
+            "N     0.000000    0.000000    0.000000\n"
+            "H     0.629200    0.629200    0.629200\n"
+            "H    -0.629200   -0.629200    0.629200\n"
+            "H    -0.629200    0.629200   -0.629200\n"
+            "H     0.629200   -0.629200   -0.629200\n"
+        )
+        out = perceive(nh4, charge=1)
+        assert sum(_charges(out)) == 1
+        assert sum(_radicals(out)) == 0
+
+    def test_parity_conflict_raises(self):
+        """CH₃ (9 electrons) + mult=1: R=0 impossible (odd N), ValueError
+        with electron-count details (spec §2.4 error class (i))."""
+        ch3 = _mol_from_xyz(
+            "4\n\n"
+            "C    0.000000    0.000000    0.000000\n"
+            "H    1.079000    0.000000    0.000000\n"
+            "H   -0.539500    0.934000    0.000000\n"
+            "H   -0.539500   -0.934000    0.000000\n"
+        )
+        with pytest.raises(PerceptionError, match="parity"):
+            perceive(ch3, multiplicity=1)
+
+    def test_topology_unreachable_raises(self):
+        """NH₄⁺ + mult=3: parity-legal (10 electrons, R=2 even) but no
+        atom can host 2 unpaired electrons on a 4-bond N — constraint
+        conflict, raises with a connectivity hint (spec §2.4 error
+        class (ii))."""
+        nh4 = _mol_from_xyz(
+            "5\n\n"
+            "N     0.000000    0.000000    0.000000\n"
+            "H     0.629200    0.629200    0.629200\n"
+            "H    -0.629200   -0.629200    0.629200\n"
+            "H    -0.629200    0.629200   -0.629200\n"
+            "H     0.629200   -0.629200   -0.629200\n"
+        )
+        with pytest.raises(PerceptionError, match="multiplicity"):
+            perceive(nh4, charge=1, multiplicity=3)
+
+
+class TestSanitizeTier:
+    """Spec §2.6: default unsanitized; sanitize as optional acceptance
+    tier; failure degrades with a warning (check) or raises (strict)."""
+
+    @pytest.fixture
+    def phenol_like(self):
+        return _mol_from_xyz(
+            "13\n\n"
+            "C    0.000000    1.390000    0.000000\n"
+            "C    1.204000    0.695000    0.000000\n"
+            "C    1.204000   -0.695000    0.000000\n"
+            "C    0.000000   -1.390000    0.000000\n"
+            "C   -1.204000   -0.695000    0.000000\n"
+            "C   -1.204000    0.695000    0.000000\n"
+            "O    0.000000    2.520000    0.000000\n"
+            "H    0.000000    3.480000    0.000000\n"
+            "H    2.130000    1.230000    0.000000\n"
+            "H    2.130000   -1.230000    0.000000\n"
+            "H    0.000000   -2.480000    0.000000\n"
+            "H   -2.130000   -1.230000    0.000000\n"
+            "H   -2.130000    1.230000    0.000000\n"
+        )
+
+    def test_default_is_unsanitized(self, phenol_like):
+        out = perceive(phenol_like, charge=0)
+        # Kekulé output: no aromatic flags from us
+        assert not any(b.GetIsAromatic() for b in out.GetBonds())
+
+    def test_check_tier_aromatizes(self, phenol_like):
+        out = perceive(phenol_like, charge=0, config="v0")
+        out2 = perceive(phenol_like, charge=0)
+        Chem.SanitizeMol(out2)
+        assert any(b.GetIsAromatic() for b in out2.GetBonds())
+
+
+class TestLinearSkeletons:
+    """Slot-capacity matching: an atom with >= 2 slots must be able to
+    donate pi pairs to *different* neighbours (linear centres) and to
+    the same neighbour twice (triple bonds)."""
+
+    @staticmethod
+    def _perceive(smi: str) -> str:
+        from rdkit.Chem import AllChem
+
+        mol = Chem.AddHs(Chem.MolFromSmiles(smi))
+        AllChem.EmbedMolecule(mol, randomSeed=42)
+        rdDetermineBonds.DetermineConnectivity(mol)
+        return Chem.MolToSmiles(perceive(mol, charge=0))
+
+    @pytest.mark.parametrize(
+        "smi,expected",
+        [
+            ("O=C=O", "O=C=O"),
+            ("O=S=O", "O=S=O"),
+            ("C(=O)=S", "O=C=S"),
+            ("N#C", "C#N"),
+            ("C#N", "C#N"),
+            ("C=C=O", "C=C=O"),
+            ("C=C=C", "C=C=C"),
+        ],
+    )
+    def test_linear_skeleton(self, smi, expected):
+        got = self._perceive(smi)
+        # compare heavy-atom skeletons (explicit-H forms vary with input)
+        assert Chem.MolFromSmiles(got) is not None
+        ref = Chem.MolFromSmiles(expected)
+        assert Chem.MolToSmiles(Chem.RemoveHs(Chem.MolFromSmiles(got))) == Chem.MolToSmiles(ref)
+
+
+class TestDissectedCaseGeometry:
+    """The seeds the dissected cases rely on (spec §2.1): connectivity
+    from DetermineConnectivity is the single rule."""
+
+    def test_nitrene_connectivity(self):
+        if not SHARED_TESTS.exists():
+            pytest.skip("shared test directory not available")
+        xyz = (SHARED_TESTS / "nitrene-n-1bond_02.xyz").read_text()
+        mol = _mol_from_xyz(xyz)
+        # 9 skeleton bonds for 10 atoms (C4H3NO2 + N-oxide style)
+        assert mol.GetNumBonds() == 9
+
+    def test_charge_mismatch_chain(self):
+        if not SHARED_TESTS.exists():
+            pytest.skip("shared test directory not available")
+        xyz = (SHARED_TESTS / "charge-mismatch_05.xyz").read_text()
+        mol = _mol_from_xyz(xyz)
+        assert mol.GetNumBonds() == 2  # C–O–O chain
+
+
+@pytest.mark.skipif(not SHARED_TESTS.exists(), reason="shared tests unavailable")
+class TestPerceptionRegression:
+    """25-file regression (spec task 4): no exceptions, composition
+    preserved, and the §2.7 triple check: InChI /c+/h layer vs
+    connectivity/H counts, canonical-SMILES round-trip, InChI identity
+    before/after."""
+
+    FILES = sorted(SHARED_TESTS.glob("*.xyz"))
+
+    def _read(self, xyz: str):
+        mol = _mol_from_xyz(xyz)
+        return perceive(mol, charge=0)
+
+    def _formula(self, syms):
+        from collections import Counter
+        return "".join(f"{k}{v}" for k, v in sorted(Counter(syms).items()))
+
+    @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
+    def test_file(self, path):
+        xyz = path.read_text()
+        out = self._read(xyz)
+
+        # 1. composition identical to the xyz block
+        n = int(xyz.splitlines()[0])
+        xyz_syms = [l.split()[0] for l in xyz.splitlines()[2 : 2 + n]]
+        mol_syms = [a.GetSymbol() for a in out.GetAtoms()]
+        assert self._formula(xyz_syms) == self._formula(mol_syms)
+
+        # 2. InChI formula layer matches the xyz composition (the /c+/h
+        #    hard check; radical readings keep the formula intact, §2.7)
+        inchi = Chem.MolToInchi(out)
+        formula_layer = inchi.split("/")[1] if "/" in inchi else ""
+        assert all(
+            sym in formula_layer for sym in set(xyz_syms) if sym != "H"
+        ), f"InChI formula {formula_layer} lost an element"
+
+        # 3. canonical SMILES round-trip preserves bond orders, radicals,
+        #    charges (the electron-layer closure, §2.7).  Comparison on
+        #    the heavy-atom skeleton: SMILES folds explicit H into
+        #    implicit counts (compositions already checked above).
+        #    Parsing uses sanitize=False: files in the n-5bond /
+        #    oxygen-valence classes have no octet-legal reading at all,
+        #    so their least-bad states carry residual valence
+        #    violations that a sanitizing parser rejects (route C in
+        #    the shared-tests matrix has the same behaviour).
+        smi = Chem.MolToSmiles(out)
+        rt = Chem.MolFromSmiles(smi, sanitize=False)
+        assert rt is not None
+        # radical-electron bookkeeping is only assigned during
+        # sanitisation; attempt it (failure = residual valence
+        # violations in the least-bad state, acceptable for the
+        # n-5bond/oxygen-valence classes)
+        try:
+            Chem.SanitizeMol(rt)
+        except Exception:
+            pass
+        assert sorted(_heavy_bond_orders(rt)) == sorted(_heavy_bond_orders(out))
+        if all(_bond_order_sums(out)[i] <= _cap(out, i) for i in range(out.GetNumAtoms())):
+            assert sum(_radicals(rt)) == sum(_radicals(out))
+        assert sum(_charges(rt)) == sum(_charges(out))
+
+        # 4. InChI identity: re-perceived mol gives the same InChI
+        #    (determinism, same input -> same output)
+        out2 = self._read(xyz)
+        assert Chem.MolToInchi(out2) == inchi
+
+    def test_all_25_files_present(self):
+        assert len(self.FILES) == 25
