@@ -41,34 +41,19 @@ def _bonded_pair_weights(
 
 
 def _slot_count(facts: MoleculeFacts) -> np.ndarray:
-    """Pi-slot count per atom under the all-single-bond neutral reading:
-    ``need = min{v in allowed : v >= degree} - degree``, plus one slot
-    per donatable lone pair (``(ve - degree) // 2`` when the atom sits
-    on an allowed valence — nitro N⁺=O and sulfate-like S both enter
-    through this). Over-valent atoms get 0 (onium charges handle
-    them); period-1/2 atoms are capped at ``shell - ve + 1 - degree``
-    so leftover electrons keep octet room for parity repair."""
+    """Pi-slot count per atom: how many more electrons the atom can
+    invest in bonding under the all-single-bond neutral reading —
+    ``min(ve - degree, shell - ve + 1 - degree)``: the electron
+    account and the shell headroom (with the +1 onium-donation
+    allowance: an O⁺/N⁺ centre can host one bond beyond its neutral
+    octet), whichever runs out first."""
     deg = np.zeros(facts.n_atoms, dtype=np.int64)
     for i, j in facts.edges:
         deg[i] += 1
         deg[j] += 1
-    need = np.zeros(facts.n_atoms, dtype=np.int64)
-    for a in range(facts.n_atoms):
-        allowed = facts.allowed_valences[a]
-        if not allowed:
-            continue  # no concrete valences (metals, noble gases)
-        ve = int(facts.valence_electrons[a])
-        if deg[a] > max(allowed):
-            continue  # over-valent: onium charges, not pi slots
-        higher = [v for v in allowed if v >= deg[a]]
-        base = min(higher) - deg[a] if higher else 0
-        spare = (ve - deg[a]) // 2 if deg[a] in allowed else 0
-        need[a] = base + spare
-        pi_cap = facts.shells[a] - ve + 1 - deg[a]
-        if pi_cap < 0:
-            pi_cap = 0
-        need[a] = min(need[a], pi_cap)
-    return need
+    shell_room = facts.shells - facts.valence_electrons + 1 - deg
+    nb_electrons = facts.valence_electrons - deg
+    return np.maximum(np.minimum(nb_electrons, shell_room), 0)
 
 
 def enumerate_top_matchings(
@@ -126,13 +111,22 @@ def enumerate_top_matchings(
             continue
         seen.add(key)
         results.append(matching)
-        for drop in sorted(set(matching)):
-            rest = [p for p in matching if p != drop]
+        # drop one occurrence at a time (a duplicated pair must be
+        # droppable singly, or the C=C=O -> drop-one-triple-pair path
+        # to the double/double matching never generates)
+        for idx in range(len(matching)):
+            rest = matching[:idx] + matching[idx + 1 :]
+            drop = matching[idx]
             new = greedy(rest, drop)
-            newkey = tuple(sorted(new))
-            if newkey in seen or len(new) > len(matching):
-                continue
-            heapq.heappush(frontier, (-weight(new), -len(new), new))
+            for cand in (new, rest):
+                # the empty matching is not a seed (atomised
+                # all-single readings with no pi exploration)
+                if not cand:
+                    continue
+                newkey = tuple(sorted(cand))
+                if newkey in seen or len(cand) > len(matching):
+                    continue
+                heapq.heappush(frontier, (-weight(cand), -len(cand), cand))
 
     return results
 
@@ -148,28 +142,24 @@ def _state_from_matching(
     charge: int | None,
 ) -> PerceptionState:
     """Build a start state from a pi matching: matched pairs raise the
-    edge's bond order (two pairs on one edge = triple); unmatched slots
-    stay radical (or get ledger-balanced when charge is given)."""
+    edge's bond order (two pairs on one edge = triple); charges and
+    radicals are ledger-balanced when charge is given, parity-legal
+    otherwise."""
     edge_index = {
         (int(min(i, j)), int(max(i, j))): e for e, (i, j) in enumerate(facts.edges)
     }
     bo = np.ones(facts.n_bonds, dtype=np.int64)
-    pi_left = _slot_count(facts).copy()
     for i, j in matching:
         key = (min(i, j), max(i, j))
         e = edge_index.get(key)
         if e is None:
             continue  # defensive: pairs only come from bonded pairs
         bo[e] += 1
-        pi_left[i] -= 1
-        pi_left[j] -= 1
-    pi_left = np.maximum(pi_left, 0)
-
-    rad = pi_left.copy()
-    q = np.zeros(facts.n_atoms, dtype=np.int64)
-
     if charge is not None:
-        q, rad = _balance_charges(facts, bo, rad, charge)
+        q, rad = _balance_charges(facts, bo, charge)
+    else:
+        q = np.zeros(facts.n_atoms, dtype=np.int64)
+        rad = np.zeros(facts.n_atoms, dtype=np.int64)
 
     return PerceptionState(bo, q, rad)
 
@@ -177,7 +167,6 @@ def _state_from_matching(
 def _balance_charges(
     facts: MoleculeFacts,
     bo: np.ndarray,
-    rad: np.ndarray,
     charge: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Assign per-atom charges so the ledger closes at the requested
@@ -193,12 +182,6 @@ def _balance_charges(
     q = np.zeros(facts.n_atoms, dtype=np.int64)
 
     chi = np.where(np.isnan(facts.electronegativity), -1.0, facts.electronegativity)
-
-    def close_parity(a: int) -> int:
-        nb = int(ve[a] - q[a] - bo_sum[a])
-        if nb < 0:
-            return 0
-        return nb % 2
 
     remaining = charge
 
@@ -222,18 +205,31 @@ def _balance_charges(
             q[a] += 1
             remaining -= 1
 
-    # keep the seed reading where parity allows; else parity minimum
+    # radical level: parity class first, then the level closest to a
+    # typical valence (ties -> fewest radicals), capped by the atom's
+    # pi slots so valence gaps close with bonds, not radical stuffing
+    slots = _slot_count(facts)
     rad_out = np.zeros(facts.n_atoms, dtype=np.int64)
     for a in range(facts.n_atoms):
         nb = int(ve[a] - q[a] - bo_sum[a])
         if nb < 0:
             rad_out[a] = 0
             continue
-        r = int(rad[a])
-        if r % 2 == nb % 2 and r <= nb:
-            rad_out[a] = r  # seed reading still ledger-legal
-        else:
-            rad_out[a] = nb % 2
+        eff = tables.typical_valences(int(ve[a]), int(facts.shells[a]))
+        best_r = None
+        best_key = None
+        # rad <= 2: quartet readings (rad 3+) need an explicit
+        # multiplicity request, not silent seed selection
+        r = nb % 2
+        while r <= min(nb, slots[a], 2):
+            valence = int(bo_sum[a]) + r
+            gap = min(abs(valence - v) for v in eff) if eff else 0
+            key = (gap, r)
+            if best_key is None or key < best_key:
+                best_key = key
+                best_r = r
+            r += 2
+        rad_out[a] = best_r if best_r is not None else nb % 2
     return q, rad_out
 
 
@@ -269,8 +265,8 @@ class SearchResult:
 
 
 def _atom_pressure(scorer: Scorer, state: PerceptionState) -> np.ndarray:
-    """Per-atom valence pressure: distance from allowed valence plus
-    ledger violations (drives beam edge selection)."""
+    """Per-atom valence pressure: distance to the nearest typical
+    valence plus ledger violations (drives beam edge selection)."""
     bo = state.bond_orders
     bo_sum = np.zeros(scorer.n, dtype=np.int64)
     np.add.at(bo_sum, scorer.edge_u, bo)
@@ -278,10 +274,10 @@ def _atom_pressure(scorer: Scorer, state: PerceptionState) -> np.ndarray:
     total = bo_sum + state.radicals
     pressure = np.zeros(scorer.n, dtype=float)
     for i in range(scorer.n):
-        allowed = scorer.allowed_valences[i]
-        if not allowed:
+        eff = scorer._eff_valences(i, int(state.charges[i]))
+        if not eff:
             continue
-        pressure[i] = min(abs(total[i] - v) for v in allowed)
+        pressure[i] = min(abs(int(total[i]) - v) for v in eff)
     nb = scorer.ve - state.charges - bo_sum
     pressure += np.abs(state.radicals - nb)  # ledger parity/nonneg proxy
     return pressure
@@ -482,21 +478,14 @@ def _bo_sum(scorer: Scorer, state: PerceptionState) -> np.ndarray:
 
 
 def _onium_charges(facts: MoleculeFacts, bo: np.ndarray) -> np.ndarray:
-    """+1 per excess bond over the max allowed valence (over-valent
-    atoms carry onium charges)."""
-    deg = np.zeros(facts.n_atoms, dtype=np.int64)
+    """+1 per excess valence over the neutral cap (over-valent atoms
+    carry onium charges)."""
     bo_sum = np.zeros(facts.n_atoms, dtype=np.int64)
     for e, (i, j) in enumerate(facts.edges):
-        deg[i] += 1
-        deg[j] += 1
         bo_sum[i] += bo[e]
         bo_sum[j] += bo[e]
-    q = np.zeros(facts.n_atoms, dtype=np.int64)
-    for a in range(facts.n_atoms):
-        allowed = facts.allowed_valences[a]
-        if not allowed:
-            continue
-        excess = bo_sum[a] - max(allowed)
-        if excess > 0:
-            q[a] = excess
-    return q
+    cap = tables.valence_cap(
+        facts.valence_electrons, facts.shells, np.zeros(facts.n_atoms)
+    )
+    excess = bo_sum - cap
+    return np.where(excess > 0, excess, 0).astype(np.int64)

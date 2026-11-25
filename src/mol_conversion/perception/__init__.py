@@ -154,7 +154,6 @@ def _facts_from_mol(
         electronegativity=np.array(
             [tables.ELECTRONEGATIVITY.get(int(z), np.nan) for z in zs], dtype=float
         ),
-        allowed_valences=[tables.valence_list(int(z)) for z in zs],
         charge=charge,
         multiplicity=multiplicity,
     )

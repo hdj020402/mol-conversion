@@ -41,9 +41,7 @@ def _mol_from_xyz(xyz: str, connectivity: bool = True):
 
 
 def _bond_orders(mol) -> list[int]:
-    return [
-        int(b.GetBondTypeAsDouble()) for b in mol.GetBonds()
-    ]
+    return [int(b.GetBondTypeAsDouble()) for b in mol.GetBonds()]
 
 
 def _charges(mol) -> list[int]:
@@ -56,8 +54,7 @@ def _radicals(mol) -> list[int]:
 
 def _bond_order_sums(mol) -> list[int]:
     return [
-        int(sum(b.GetBondTypeAsDouble() for b in a.GetBonds()))
-        for a in mol.GetAtoms()
+        int(sum(b.GetBondTypeAsDouble() for b in a.GetBonds())) for a in mol.GetAtoms()
     ]
 
 
@@ -65,9 +62,9 @@ def _heavy_bond_orders(mol) -> list[int]:
     """Bond orders of the heavy-atom skeleton (SMILES folds explicit H
     into implicit H counts, so round-trips compare H-free)."""
     heavy_bonds = [
-        b for b in mol.GetBonds()
-        if b.GetBeginAtom().GetAtomicNum() != 1
-        and b.GetEndAtom().GetAtomicNum() != 1
+        b
+        for b in mol.GetBonds()
+        if b.GetBeginAtom().GetAtomicNum() != 1 and b.GetEndAtom().GetAtomicNum() != 1
     ]
     return sorted(int(b.GetBondTypeAsDouble()) for b in heavy_bonds)
 
@@ -145,7 +142,8 @@ class TestDissectedCases:
         impossible (valence cap gate, spec §3 fast rejection)."""
         out = perceive(charge_mismatch05, charge=0)
         o_sums = [
-            s for a, s in zip(out.GetAtoms(), _bond_order_sums(out))
+            s
+            for a, s in zip(out.GetAtoms(), _bond_order_sums(out))
             if a.GetSymbol() == "O"
         ]
         assert all(s <= 3 for s in o_sums)
@@ -235,9 +233,8 @@ class TestMultiplicitySemantics:
         assert Chem.MolToSmiles(out) == "[O][O]"
 
     def test_mult_1_equivalent_to_absent(self, o2):
-        assert (
-            Chem.MolToSmiles(perceive(o2, multiplicity=1))
-            == Chem.MolToSmiles(perceive(o2, multiplicity=None))
+        assert Chem.MolToSmiles(perceive(o2, multiplicity=1)) == Chem.MolToSmiles(
+            perceive(o2, multiplicity=None)
         )
 
     def test_nh4_plus_mult1_passes(self):
@@ -318,6 +315,45 @@ class TestSanitizeTier:
         assert any(b.GetIsAromatic() for b in out2.GetBonds())
 
 
+class TestValenceBasics:
+    """The minimal chemistry coverage matrix: typical valences with
+    lone pairs (rad=0), onium donation, the hypervalent oxyacid
+    ladder, and H2S in both charge modes."""
+
+    @staticmethod
+    def _perceive(smi: str, **kw) -> str:
+        from rdkit.Chem import AllChem
+
+        mol = Chem.AddHs(Chem.MolFromSmiles(smi))
+        AllChem.EmbedMolecule(mol, randomSeed=42)
+        rdDetermineBonds.DetermineConnectivity(mol)
+        out = perceive(mol, **kw)
+        # raw SMILES: RemoveHs re-folds charges on NoImplicit mols
+        return Chem.MolToSmiles(out)
+
+    @pytest.mark.parametrize(
+        "smi,expected",
+        [
+            ("N", "[H]N([H])[H]"),  # amine: 3 bonds + 1 LP
+            ("O", "[H]O[H]"),  # water: 2 bonds + 2 LP
+            ("S", "[H]S[H]"),  # H2S: 2 bonds + 2 LP, rad=0
+            ("CS(=O)C", "[H]C([H])([H])S(=O)C([H])([H])[H]"),  # DMSO
+            ("OCl", "[H]OCl"),  # HClO: 1-valent Cl
+            ("O[Cl](=O)", "[H]OCl=O"),  # HClO2: 3-valent Cl
+            ("O[Cl](=O)=O", "[H]OCl(=O)=O"),  # HClO3: 5-valent Cl
+            ("O[Cl](=O)(=O)=O", "[H]OCl(=O)(=O)=O"),  # HClO4: 7-valent
+            ("O=S=O", "O=S=O"),
+        ],
+    )
+    def test_valence_basic(self, smi, expected):
+        got = self._perceive(smi, charge=0)
+        assert got == expected, f"{smi}: got {got}"
+
+    def test_h2s_both_charge_modes(self):
+        assert self._perceive("S", charge=None) == "[H]S[H]"
+        assert self._perceive("S", charge=0) == "[H]S[H]"
+
+
 class TestLinearSkeletons:
     """Slot-capacity matching: an atom with >= 2 slots must be able to
     donate pi pairs to *different* neighbours (linear centres) and to
@@ -349,7 +385,9 @@ class TestLinearSkeletons:
         # compare heavy-atom skeletons (explicit-H forms vary with input)
         assert Chem.MolFromSmiles(got) is not None
         ref = Chem.MolFromSmiles(expected)
-        assert Chem.MolToSmiles(Chem.RemoveHs(Chem.MolFromSmiles(got))) == Chem.MolToSmiles(ref)
+        assert Chem.MolToSmiles(
+            Chem.RemoveHs(Chem.MolFromSmiles(got))
+        ) == Chem.MolToSmiles(ref)
 
 
 class TestDissectedCaseGeometry:
@@ -387,6 +425,7 @@ class TestPerceptionRegression:
 
     def _formula(self, syms):
         from collections import Counter
+
         return "".join(f"{k}{v}" for k, v in sorted(Counter(syms).items()))
 
     @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
@@ -429,7 +468,9 @@ class TestPerceptionRegression:
         except Exception:
             pass
         assert sorted(_heavy_bond_orders(rt)) == sorted(_heavy_bond_orders(out))
-        if all(_bond_order_sums(out)[i] <= _cap(out, i) for i in range(out.GetNumAtoms())):
+        if all(
+            _bond_order_sums(out)[i] <= _cap(out, i) for i in range(out.GetNumAtoms())
+        ):
             assert sum(_radicals(rt)) == sum(_radicals(out))
         assert sum(_charges(rt)) == sum(_charges(out))
 

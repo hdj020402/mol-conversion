@@ -53,7 +53,6 @@ class MoleculeFacts:
         valence_electrons: (N,) int.
         shells: (N,) int, valence-shell capacity per atom (2/8/18).
         electronegativity: (N,) float, NaN where unknown.
-        allowed_valences: list of tuple[int, ...] per atom.
         charge: user-specified total charge (hard constraint) or None.
         multiplicity: user-specified spin multiplicity or None.
     """
@@ -66,7 +65,6 @@ class MoleculeFacts:
     valence_electrons: np.ndarray
     shells: np.ndarray
     electronegativity: np.ndarray
-    allowed_valences: list[tuple[int, ...]]
     charge: int | None
     multiplicity: int | None
 

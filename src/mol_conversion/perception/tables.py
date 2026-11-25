@@ -125,12 +125,6 @@ _PERIOD_2 = frozenset(range(3, 11))
 
 
 @lru_cache(maxsize=None)
-def valence_list(atomic_number: int) -> tuple[int, ...]:
-    """Allowed valences from RDKit's periodic table."""
-    return tuple(PT.GetValenceList(atomic_number))
-
-
-@lru_cache(maxsize=None)
 def valence_electrons(atomic_number: int) -> int:
     """Valence-electron count from RDKit's periodic table."""
     return PT.GetNOuterElecs(atomic_number)
@@ -160,3 +154,17 @@ def valence_cap(ve, shell, charge):
     if ve.ndim == 0 and shell.ndim == 0 and charge.ndim == 0:
         return int(cap)
     return cap
+
+
+@lru_cache(maxsize=None)
+def typical_valences(ve: int, shell: int) -> tuple[int, ...]:
+    """Typical-valence ladder for radical-level selection and the
+    valence-error soft penalty: start at the octet complement
+    ``8 - ve`` (clipped to the cap), step 2 — one lone pair exchanged
+    for one double bond — up to the neutral cap. S -> (2, 4, 6),
+    Cl -> (1, 3, 5, 7), N -> (3,). Known gaps: inert-pair 2-valence of
+    heavy p-block (Sn/Pb) and odd d-block valences are not in the
+    ladder and take a soft gap penalty."""
+    cap = valence_cap(ve, shell, 0)
+    v0 = min(max(8 - ve, 0), cap)
+    return tuple(range(v0, cap + 1, 2))

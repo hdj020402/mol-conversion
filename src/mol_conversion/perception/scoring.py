@@ -54,7 +54,10 @@ class Scorer:
 
         self.shells = facts.shells
 
-        self.allowed_valences = facts.allowed_valences
+        self.typical = [
+            tables.typical_valences(int(v), int(sh))
+            for v, sh in zip(facts.valence_electrons, facts.shells)
+        ]
 
         self.chi_lo = cfg.chi_lo
         self.chi_hi = cfg.chi_hi
@@ -133,15 +136,12 @@ class Scorer:
     # ------------------------------------------------------------------
 
     def _eff_valences(self, i: int, qi: int) -> list[int]:
-        """Allowed valences at the atom's current charge: the neutral
-        list filtered by the analytic cap, plus the cap itself (the cap
-        is a legal valence at that charge — oxonium O+ holds 3 bonds,
-        carbanion C- holds 3)."""
-        allowed = self.allowed_valences[i]
-        if not allowed:
-            return []
+        """Typical valences at the atom's current charge: the neutral
+        ladder filtered by the charge-aware cap, plus the cap itself
+        (the cap is a legal valence at that charge — oxonium O+ holds
+        3 bonds, carbanion C- holds 3)."""
         cap = int(tables.valence_cap(self.ve[i], self.shells[i], qi))
-        return sorted({a for a in allowed if a <= cap} | {cap})
+        return sorted({a for a in self.typical[i] if a <= cap} | {cap})
 
     # ------------------------------------------------------------------
     # main entry
@@ -235,7 +235,7 @@ class Scorer:
                         default=0,
                     )
                     ** 3
-                    for i, _av in enumerate(self.allowed_valences)
+                    for i, _av in enumerate(self.typical)
                 )
             ),
             "radical": cfg.radical_weight * float(np.ceil(rad / 2.0).sum()),
