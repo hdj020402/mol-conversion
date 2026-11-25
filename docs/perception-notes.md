@@ -55,8 +55,9 @@ radical_weight ∈ {1.0 … 4.0} × charge 罚形状 ∈ {quadratic, linear, hyb
 - 典型价阶梯 `typical_valences(ve, shell)` (v0 = clip(8−ve), 步长 2, 到 cap) 替代 RDKit `GetValenceList` 作为 rad 选档与 valence_error 的参考线: 后者 Cl/Br 残缺 (只记 1) 且内部不一致 (I 记 1,3,5)。阶梯推导的 Cl [1,3,5,7] 使 HClO..HClO₄ 全系列合法。
 - 槽位 = min(ve − deg, shell − ve + 1 − deg): 电子账与壳层余量 (含 +1 的 onium 捐赠容差) 双上界; base/spare 概念已删。
 - rad 档位 = 奇偶类内按到典型价的 gap 选, 平局取低档, 上限 rad ≤ 2 (四重态须 multiplicity 显式请求) 且受槽位约束; 空匹配不作种子 (防离解式读法回归)。
-- Sn/Pb 惰性对 2 价与 d 区奇数价不在阶梯内, 吃软罚 (金属边界, 接受); 硝酸等含 OH 的两性酸倾向中性自由基读法 (电荷-vs-自由基量级老问题)。
-- 测试管线注意: `Chem.RemoveHs` 会对 NoImplicit+显式 H 的输出重折电荷 (高氯酸被折成 [O-][Cl+3]), 校验须用原始 SMILES。
+- 阶梯公式的 ve>8 退化: 仅 Co/Ni/Cu、Rh/Pd/Ag、Tb..Lu (65-71)、Ir/Pt/Au、Am..Lr (97-103) 这些元素的 RDKit ve 超过 8, 阶梯被 clip 到 0 起步, 无化学含义 (d 区后段与镧系/锕系的 s+d 计数); 其余元素阶梯均有正常起点。Sn/Pb (14 族重元素) 惰性对 2 价档不在阶梯内, 吃软罚。均为金属/边界元素, 记录不修。
+- 硝酸等含 OH 的两性酸倾向中性自由基读法; 臭氧同理 (实测: radical_weight 需 ≥25 才翻向 [O-][O+]=O, 且 25 时 25 文件回归 0 diff、氮宾/cm05 不变)——电荷-vs-自由基权重比是校准阶段的核心旋钮。
+- 序列化边界: 中性超价 Cl (O=Cl(=O)(=O)O) 能通过 SanitizeMol, 但其 CLEANUP 子步骤会把键级改写为单键并折成 [O-][Cl+3] 形式; 单独跑价态检查 (SANITIZE_PROPERTIES) 则直接拒绝。去 H 输出标准 SMILES 须用 Chem.RemoveHs(out, sanitize=False)。
 
 - 拉伸真实键 (过渡态/IRC): DetermineConnectivity 拒键 (spec §2.1 残余边界)。
 - 3+ 周期的 cap 语义: shell=18 统一公式后, 右支 (18−VE+q) 对现实电荷不 binding, cap 退化为电子账上界 (与 Gate 3 重合); 这些元素的真实价态精度仍由 valence_error + sanitize 验收档提供。高氯酸 (Cl 7 键) / 硫酸 (S 6 键) 落在电子账上界, 与真实超价态一致。
