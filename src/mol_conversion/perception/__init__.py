@@ -14,7 +14,7 @@ import warnings
 import numpy as np
 from rdkit import Chem
 
-from .config import PerceptionConfig, get_config
+from .config import PerceptionConfig
 from .scoring import Scorer
 from .search import SearchResult, search
 from .state import MoleculeFacts
@@ -45,7 +45,7 @@ def perceive(
             given; ``None`` leaves the ledger free).
         multiplicity: optional spin multiplicity; lower bound on the
             total radical-electron count (``1`` = no constraint).
-        config: :class:`PerceptionConfig` or preset name (``"v0"``).
+        config: :class:`PerceptionConfig` override.
 
     Returns:
         A new Mol (copy of the input) with bond orders, formal charges
@@ -58,7 +58,7 @@ def perceive(
             multiplicity inputs and the electron count, or on
             topology-unreachable multiplicity constraints.
     """
-    cfg = get_config(config)
+    cfg = config if config is not None else PerceptionConfig()
     facts = _facts_from_mol(mol, charge, multiplicity)
 
     if multiplicity is not None:

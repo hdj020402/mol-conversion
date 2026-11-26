@@ -1,7 +1,7 @@
 """Configuration objects for the perception subpackage.
 
-All scoring weights, penalty shapes and search parameters. Defaults are
-the preset ``"v0"``; calibrated presets are versioned in ``PRESETS``.
+All scoring weights, penalty shapes and search parameters. Weight
+rationales are recorded in docs/perception-notes.md.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ class ScoringConfig:
     charged_atoms_weight: float = 10.0
     electronegativity_weight: float = 2.0
     valence_error_weight: float = 6.0
-    radical_weight: float = 2.0
+    radical_weight: float = 16.0
 
     # per-atom charge penalty: q² (default) / |q| / max(q², |q|)
     charge_penalty_shape: ChargePenaltyShape = "quadratic"
@@ -53,36 +53,3 @@ class PerceptionConfig:
     # sanitize acceptance tier: "off" (default) / "check" (warn +
     # fall back) / "strict" (raise)
     sanitize_tier: SanitizeTier = "off"
-    preset: str = "v0"
-
-
-# ---------------------------------------------------------------------------
-# Versioned presets
-# ---------------------------------------------------------------------------
-
-PRESETS: dict[str, PerceptionConfig] = {
-    "v0": PerceptionConfig(preset="v0"),
-    "v1-radical-lean": PerceptionConfig(
-        scoring=replace(
-            ScoringConfig(),
-            radical_weight=1.5,
-            charge_penalty_shape="quadratic",
-        ),
-        preset="v1-radical-lean",
-    ),
-}
-
-
-def get_config(config: PerceptionConfig | str | None) -> PerceptionConfig:
-    """Resolve a config from a preset name or pass through an object."""
-    if config is None:
-        return PRESETS["v0"]
-    if isinstance(config, str):
-        try:
-            return PRESETS[config]
-        except KeyError:
-            raise ValueError(
-                f"Unknown perception preset {config!r}. "
-                f"Available: {', '.join(sorted(PRESETS))}"
-            ) from None
-    return config

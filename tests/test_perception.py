@@ -309,7 +309,7 @@ class TestSanitizeTier:
         assert not any(b.GetIsAromatic() for b in out.GetBonds())
 
     def test_check_tier_aromatizes(self, phenol_like):
-        out = perceive(phenol_like, charge=0, config="v0")
+        out = perceive(phenol_like, charge=0)
         out2 = perceive(phenol_like, charge=0)
         Chem.SanitizeMol(out2)
         assert any(b.GetIsAromatic() for b in out2.GetBonds())
