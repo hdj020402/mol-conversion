@@ -455,7 +455,18 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
                 ),
             )
         sc_val = scorer.score(st)
-        if best is None or sc_val < best.score:
+        # tie-break (explicit policy, same status as the ceil placement
+        # rule): equal scores prefer the lower total bond order, so
+        # ring Kekulé ties land on the lower ladder rung — the form
+        # RDKit's aromatic perception accepts (thiazole S with two
+        # single bonds, not two doubles)
+        bo_total = int(st.bond_orders.sum())
+        best_bo = int(best.state.bond_orders.sum()) if best is not None else None
+        if (
+            best is None
+            or sc_val < best.score
+            or (sc_val == best.score and bo_total < best_bo)
+        ):
             best = SearchResult(st, sc_val, from_beam=False)
 
     assert best is not None

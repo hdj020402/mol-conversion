@@ -192,9 +192,8 @@ class Scorer:
         chi = self.chi
         neg = np.clip(-q, 0, None)
         pos = np.clip(q, 0, None)
-        en_cost = 0.5 * (
-            neg * np.clip(self.chi_hi - chi, 0, None)
-            + pos * np.clip(chi - self.chi_lo, 0, None)
+        en_cost = neg * np.clip(self.chi_hi - chi, 0, None) + pos * np.clip(
+            chi - self.chi_lo, 0, None
         )
         score += cfg.electronegativity_weight * float(en_cost.sum())
 
@@ -238,9 +237,8 @@ class Scorer:
         neg = np.clip(-q, 0, None)
         pos = np.clip(q, 0, None)
         chi = self.chi
-        en_cost = 0.5 * (
-            neg * np.clip(self.chi_hi - chi, 0, None)
-            + pos * np.clip(chi - self.chi_lo, 0, None)
+        en_cost = neg * np.clip(self.chi_hi - chi, 0, None) + pos * np.clip(
+            chi - self.chi_lo, 0, None
         )
         return {
             "violation": cfg.violation_weight

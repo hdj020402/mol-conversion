@@ -21,16 +21,18 @@ class ScoringConfig:
 
     formal_charge_weight: float = 10.0
     charged_atoms_weight: float = 10.0
-    electronegativity_weight: float = 2.0
+    electronegativity_weight: float = 1.0
     valence_error_weight: float = 6.0
     radical_weight: float = 20.0
 
     # per-atom charge penalty: q² (default) / |q| / max(q², |q|)
     charge_penalty_shape: ChargePenaltyShape = "quadratic"
 
-    # EN window anchors: negative charge free at chi_hi, positive at chi_lo
-    chi_lo: float = 2.5
-    chi_hi: float = 3.5
+    # EN window anchors: negative charge is free at chi_hi (oxygen,
+    # the canonical negative-charge host), positive at chi_lo (carbon,
+    # the carbocation host); the price is linear in chi between them
+    chi_lo: float = 2.55
+    chi_hi: float = 3.44
 
 
 @dataclass(frozen=True)
