@@ -23,7 +23,7 @@ class ScoringConfig:
     charged_atoms_weight: float = 10.0
     electronegativity_weight: float = 2.0
     valence_error_weight: float = 6.0
-    radical_weight: float = 16.0
+    radical_weight: float = 20.0
 
     # per-atom charge penalty: q² (default) / |q| / max(q², |q|)
     charge_penalty_shape: ChargePenaltyShape = "quadratic"
