@@ -186,9 +186,12 @@ class Scorer:
         )
 
         # --- electronegativity ---------------------------------------------
+        # negative charge on a low-chi atom is expensive, positive on
+        # a high-chi one (reference: xyzgraph scoring_arrays.py —
+        # fc<0 pays 0.5*(chi_hi-chi), fc>0 pays 0.5*(chi-chi_lo))
         chi = self.chi
-        neg = np.clip(q, 0, None)
-        pos = np.clip(-q, 0, None)
+        neg = np.clip(-q, 0, None)
+        pos = np.clip(q, 0, None)
         en_cost = 0.5 * (
             neg * np.clip(self.chi_hi - chi, 0, None)
             + pos * np.clip(chi - self.chi_lo, 0, None)
@@ -232,8 +235,8 @@ class Scorer:
         np.add.at(bo_sum, self.edge_v, bo)
 
         charge_pen = self._charge_penalty(q)
-        neg = np.clip(q, 0, None)
-        pos = np.clip(-q, 0, None)
+        neg = np.clip(-q, 0, None)
+        pos = np.clip(q, 0, None)
         chi = self.chi
         en_cost = 0.5 * (
             neg * np.clip(self.chi_hi - chi, 0, None)
