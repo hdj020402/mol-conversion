@@ -444,6 +444,20 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
             st = _state_from_matching(facts, m, None)
             starts.append(st)
 
+    # tie-break (explicit policy, same status as the ceil placement
+    # rule): equal scores prefer the smaller total ladder excess —
+    # valence above the LOWEST ladder rung (clamped at 0, radicals
+    # count) — so ring Kekulé ties land on the lower rung (thiophene S
+    # two singles, not two doubles). Atoms forced to a high rung by
+    # their neighbours pay excess there too, but their low-rung
+    # alternatives carry radicals/violations and lose on score first,
+    # so the tie-break never decides them.
+    def ladder_excess(state: PerceptionState) -> int:
+        bo_sum = _bo_sum(scorer, state)
+        v = bo_sum + state.radicals
+        lowest = np.array([t[0] if t else 0 for t in scorer.typical], dtype=np.int64)
+        return int(np.maximum(v - lowest, 0).sum())
+
     for st in starts:
         if facts.charge is None:
             st.radicals = _leftover_readings(facts, st.bond_orders)
@@ -455,17 +469,11 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
                 ),
             )
         sc_val = scorer.score(st)
-        # tie-break (explicit policy, same status as the ceil placement
-        # rule): equal scores prefer the lower total bond order, so
-        # ring Kekulé ties land on the lower ladder rung — the form
-        # RDKit's aromatic perception accepts (thiazole S with two
-        # single bonds, not two doubles)
-        bo_total = int(st.bond_orders.sum())
-        best_bo = int(best.state.bond_orders.sum()) if best is not None else None
-        if (
-            best is None
-            or sc_val < best.score
-            or (sc_val == best.score and bo_total < best_bo)
+        if best is None:
+            best = SearchResult(st, sc_val, from_beam=False)
+            continue
+        if sc_val < best.score or (
+            sc_val == best.score and ladder_excess(st) < ladder_excess(best.state)
         ):
             best = SearchResult(st, sc_val, from_beam=False)
 

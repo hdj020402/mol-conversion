@@ -16,7 +16,7 @@ formal_charge                 10     per-atom charge penalty
 charged_atoms                 10     charged-site count (bonded
                                      opposite-sign pairs fold to one
                                      polar bond)
-electronegativity              2     charge on the wrong element
+electronegativity              1     charge on the wrong element
 valence_error                  6     cubic distance to the nearest
                                      reachable valence
 radical                        2     ceil(rad/2) per atom
