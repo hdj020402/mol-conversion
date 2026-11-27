@@ -283,6 +283,21 @@ def _atom_pressure(scorer: Scorer, state: PerceptionState) -> np.ndarray:
     return pressure
 
 
+def _ladder_excess(scorer: Scorer, state: PerceptionState) -> int:
+    """Total valence above the LOWEST ladder rung (clamped at 0,
+    radicals count). Tie-break metric: equal scores prefer the
+    smaller excess, so ring Kekulé ties land on the lower rung (the
+    form RDKit's aromatic perception accepts). Atoms forced to a high
+    rung by their neighbours pay excess too, but their low-rung
+    alternatives carry radicals/violations and lose on score first."""
+    bo_sum = np.zeros(scorer.n, dtype=np.int64)
+    np.add.at(bo_sum, scorer.edge_u, state.bond_orders)
+    np.add.at(bo_sum, scorer.edge_v, state.bond_orders)
+    v = bo_sum + state.radicals
+    lowest = np.array([t[0] if t else 0 for t in scorer.typical], dtype=np.int64)
+    return int(np.maximum(v - lowest, 0).sum())
+
+
 def beam_refine(
     scorer: Scorer,
     start: PerceptionState,
@@ -338,9 +353,12 @@ def beam_refine(
         hot_atoms = np.argsort(-pressure)[: max(1, s.beam_width)]
         candidates.extend(_charge_moves(scorer, current, hot_atoms))
 
-        scored = [(scorer.score(c), i, c) for i, c in enumerate(candidates)]
-        scored.sort(key=lambda t: t[0])
-        for sc_val, _, cand in scored[: s.beam_width]:
+        scored = [
+            (scorer.score(c), _ladder_excess(scorer, c), i, c)
+            for i, c in enumerate(candidates)
+        ]
+        scored.sort(key=lambda t: (t[0], t[1], t[2]))
+        for sc_val, _excess, _, cand in scored[: s.beam_width]:
             k = _key(cand)
             if k in seen:
                 continue
@@ -351,7 +369,7 @@ def beam_refine(
         counter += 1
         if not improved or not beam:
             break
-        beam.sort(key=lambda t: (t[0], t[1]))
+        beam.sort(key=lambda t: (t[0], t[1]))  # (score, counter)
         current_score, _, current = beam[0]
         beam = beam[: s.beam_width]
 
@@ -444,20 +462,9 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
             st = _state_from_matching(facts, m, None)
             starts.append(st)
 
-    # tie-break (explicit policy, same status as the ceil placement
-    # rule): equal scores prefer the smaller total ladder excess —
-    # valence above the LOWEST ladder rung (clamped at 0, radicals
-    # count) — so ring Kekulé ties land on the lower rung (thiophene S
-    # two singles, not two doubles). Atoms forced to a high rung by
-    # their neighbours pay excess there too, but their low-rung
-    # alternatives carry radicals/violations and lose on score first,
-    # so the tie-break never decides them.
-    def ladder_excess(state: PerceptionState) -> int:
-        bo_sum = _bo_sum(scorer, state)
-        v = bo_sum + state.radicals
-        lowest = np.array([t[0] if t else 0 for t in scorer.typical], dtype=np.int64)
-        return int(np.maximum(v - lowest, 0).sum())
-
+    # (score, ladder-excess) lexicographic comparison everywhere a
+    # state is preferred — the excess tie-break is an explicit policy
+    # (same status as the ceil placement rule), not a score term
     for st in starts:
         if facts.charge is None:
             st.radicals = _leftover_readings(facts, st.bond_orders)
@@ -473,7 +480,8 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
             best = SearchResult(st, sc_val, from_beam=False)
             continue
         if sc_val < best.score or (
-            sc_val == best.score and ladder_excess(st) < ladder_excess(best.state)
+            sc_val == best.score
+            and _ladder_excess(scorer, st) < _ladder_excess(scorer, best.state)
         ):
             best = SearchResult(st, sc_val, from_beam=False)
 
@@ -483,7 +491,10 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
     if float(atom_units.sum() + global_units) > 0:
         repaired = beam_refine(scorer, best.state, cfg)
         rep_score = scorer.score(repaired)
-        if rep_score < best.score:
+        if rep_score < best.score or (
+            rep_score == best.score
+            and _ladder_excess(scorer, repaired) < _ladder_excess(scorer, best.state)
+        ):
             best = SearchResult(repaired, rep_score, from_beam=True)
 
     return best
