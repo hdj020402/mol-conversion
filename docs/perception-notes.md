@@ -50,7 +50,7 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 ## 6. 搜索空间
 
 - 播种: `_slot_count` (need + spare, 第一/二周期 pi-cap 约束) → 仅两端皆有槽位的键入候选 → 最大基数贪心 + drop-one 扰动 top-k 枚举 (k=8)。低基数匹配不播 (曾引入导致离解式读法入种子空间, 已撤)。
-- 给 charge 时 `_balance_charges` 贪心闭合电子账 (负电高 EN、正电低 EN), rad 取槽位读法 (奇偶相容时保留)。
+- charge 语义 (2026-11-28 定案): `charge=None` 是 `charge=0` 的别名——搜索从不发明净电荷, "自由电子账"与"中性约束"在本实现中行为重合 (内盐读法在两者下都可达且按打分裁决); no-charge 的独立 radical 路径 (奇偶最小值, 曾导致氮宾在两模式下输出不同) 已删除, 两条输入统一走 `_balance_charges` 的选档机制。perceive 的 API 保留 None 参数以兼容调用方, 内部归一为 0; reader 侧本就已做此归一。
 - beam (仅当最优种子含违约时启动): 单边 ±1、电子守恒交换 (降违规键 + 升缺口键, spec §4.2.1 A/B 类)、电荷对移动 (相邻原子 +1/−1, ozone 式 onium 修复; charge-mismatch_05 目标解的唯一入口)。修复时 rad 层级取价差最小且 ≤2。
 - 合法性三道关 (scoring `_violation_units`): 价态上限 (第一/二周期公式, 含 rad 占额度) / 原子电子账奇偶 / 非负; 外加总电荷与 multiplicity 下界两道全局关。
 

@@ -25,6 +25,13 @@ Pair = tuple[int, int]  # (atom_i, atom_j) with i < j
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class SearchResult:
+    state: PerceptionState
+    score: float
+    from_beam: bool
+
+
 def _bonded_pair_weights(
     facts: MoleculeFacts,
 ) -> dict[Pair, float]:
@@ -238,32 +245,6 @@ def _balance_charges(
 # ---------------------------------------------------------------------------
 
 
-def _leftover_readings(facts: MoleculeFacts, bo: np.ndarray) -> list[np.ndarray]:
-    """Minimal-parity radical vector for the q=0 reading: rad per atom
-    = (VE - bo_sum) mod 2."""
-    ve = facts.valence_electrons.astype(np.int64)
-    bo_sum = np.zeros(facts.n_atoms, dtype=np.int64)
-    for e, (i, j) in enumerate(facts.edges):
-        bo_sum[i] += bo[e]
-        bo_sum[j] += bo[e]
-    nb = ve - bo_sum
-    rad = np.maximum(nb % 2, 0)
-    rad = np.minimum(rad, np.maximum(nb, 0))
-    return rad
-
-
-# ---------------------------------------------------------------------------
-# Beam refinement
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class SearchResult:
-    state: PerceptionState
-    score: float
-    from_beam: bool
-
-
 def _atom_pressure(scorer: Scorer, state: PerceptionState) -> np.ndarray:
     """Per-atom valence pressure: distance to the nearest typical
     valence plus ledger violations (drives beam edge selection)."""
@@ -452,29 +433,13 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
     if not matchings:
         matchings = [[]]  # all-single-bond seed
 
-    best: SearchResult | None = None
-    starts: list[PerceptionState] = []
-    for m in matchings:
-        if facts.charge is not None:
-            st = _state_from_matching(facts, m, facts.charge)
-            starts.append(st)
-        else:
-            st = _state_from_matching(facts, m, None)
-            starts.append(st)
+    starts = [_state_from_matching(facts, m, facts.charge) for m in matchings]
 
     # (score, ladder-excess) lexicographic comparison everywhere a
     # state is preferred — the excess tie-break is an explicit policy
     # (same status as the ceil placement rule), not a score term
+    best: SearchResult | None = None
     for st in starts:
-        if facts.charge is None:
-            st.radicals = _leftover_readings(facts, st.bond_orders)
-            st.charges = _onium_charges(facts, st.bond_orders)
-            st.radicals = np.minimum(
-                st.radicals,
-                np.maximum(
-                    facts.valence_electrons - st.charges - _bo_sum(scorer, st), 0
-                ),
-            )
         sc_val = scorer.score(st)
         if best is None:
             best = SearchResult(st, sc_val, from_beam=False)
@@ -505,17 +470,3 @@ def _bo_sum(scorer: Scorer, state: PerceptionState) -> np.ndarray:
     np.add.at(bo_sum, scorer.edge_u, state.bond_orders)
     np.add.at(bo_sum, scorer.edge_v, state.bond_orders)
     return bo_sum
-
-
-def _onium_charges(facts: MoleculeFacts, bo: np.ndarray) -> np.ndarray:
-    """+1 per excess valence over the neutral cap (over-valent atoms
-    carry onium charges)."""
-    bo_sum = np.zeros(facts.n_atoms, dtype=np.int64)
-    for e, (i, j) in enumerate(facts.edges):
-        bo_sum[i] += bo[e]
-        bo_sum[j] += bo[e]
-    cap = tables.valence_cap(
-        facts.valence_electrons, facts.shells, np.zeros(facts.n_atoms)
-    )
-    excess = bo_sum - cap
-    return np.where(excess > 0, excess, 0).astype(np.int64)

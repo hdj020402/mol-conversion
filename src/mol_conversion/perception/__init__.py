@@ -59,6 +59,11 @@ def perceive(
             topology-unreachable multiplicity constraints.
     """
     cfg = config if config is not None else PerceptionConfig()
+    # charge=None is an alias for charge=0: the search never invents
+    # net charge, so a free ledger and a neutral constraint coincide;
+    # radical/charge readings compete purely on score
+    if charge is None:
+        charge = 0
     facts = _facts_from_mol(mol, charge, multiplicity)
 
     if multiplicity is not None:
@@ -67,30 +72,26 @@ def perceive(
     scorer = Scorer(facts, cfg.scoring)
     result = search(facts, cfg, scorer)
 
-    if charge is not None or multiplicity is not None:
-        # valence-cap breaches stay scored (least-bad state); a wrong
-        # total charge or unreachable multiplicity is a caller error
-        _atom_units, global_units = scorer._violation_units(result.state)
-        if int(global_units) > 0:
-            if (
-                facts.charge is not None
-                and int(result.state.charges.sum()) != facts.charge
-            ):
-                raise PerceptionError(
-                    f"perception could not satisfy the requested total "
-                    f"charge={charge} under the given connectivity "
-                    f"(best state has total formal charge "
-                    f"{int(result.state.charges.sum())}); no legal "
-                    f"bond-order/charge/radical assignment exists"
-                )
+    # valence-cap breaches stay scored (least-bad state); a wrong
+    # total charge or unreachable multiplicity is a caller error
+    _atom_units, global_units = scorer._violation_units(result.state)
+    if int(global_units) > 0:
+        if int(result.state.charges.sum()) != facts.charge:
             raise PerceptionError(
-                f"perception could not satisfy the requested "
-                f"multiplicity={multiplicity} under the given "
-                f"connectivity: no atom can host enough unpaired "
-                f"electrons (best state has "
-                f"{int(result.state.radicals.sum())}, needs >= "
-                f"{multiplicity - 1})"
+                f"perception could not satisfy the requested total "
+                f"charge={charge} under the given connectivity "
+                f"(best state has total formal charge "
+                f"{int(result.state.charges.sum())}); no legal "
+                f"bond-order/charge/radical assignment exists"
             )
+        raise PerceptionError(
+            f"perception could not satisfy the requested "
+            f"multiplicity={multiplicity} under the given "
+            f"connectivity: no atom can host enough unpaired "
+            f"electrons (best state has "
+            f"{int(result.state.radicals.sum())}, needs >= "
+            f"{multiplicity - 1})"
+        )
 
     out = _write_back(mol, facts, result)
 
