@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.0]
+
+### XYZ perception fallback (new `mol_conversion.perception` subpackage)
+
+- `MolecularReader.read(..., "xyz", backend="rdkit")` no longer raises when `DetermineBonds` cannot solve a structure: it falls back to `DetermineConnectivity` + a scoring-function perception optimiser that assigns integer bond orders, per-atom formal charges and radical electron counts over an explicit electron-ledger state space
+- Handles the shared 25-file hard-structure regression set (nitrenes, imine radicals, carbenes, zwitterions, 5-bond N) with 0 exceptions and exact composition preservation; both dissected reference cases (nitrene-n-1bond_02, charge-mismatch_05) reach their expected Lewis structures
+- Public entry `perceive(mol, charge=None, multiplicity=None, config=None)`: `charge=None` normalises to 0 and `multiplicity=None` to 1; multiplicity is a lower bound on unpaired electrons (O₂ triplet), and parity conflicts and unreachable constraints raise `PerceptionError`
+- Scoring weights are configurable through `PerceptionConfig`; formal charge uses a fixed quadratic penalty. Calibration sweep script: `scripts/calibrate_perception.py`
+- Design notes including three documented deviations from the reference spec: `docs/perception-notes.md`
+
+### Breaking behaviour change
+
+- XYZ inputs normally fall back to perception when `DetermineBonds` cannot solve a structure. A requested charge/multiplicity combination with an electron-count parity conflict still raises `PerceptionError`; e.g. an odd-electron composition cannot use the default multiplicity=1.
+
 ## [0.5.0]
 
 ### API redesign: reader + writer
