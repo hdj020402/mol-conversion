@@ -7,7 +7,7 @@
 ```
 src/mol_conversion/perception/
 ├── __init__.py   # perceive(mol, charge=None, multiplicity=None, config=None) -> Mol
-├── config.py     # ScoringConfig/SearchConfig/PerceptionConfig; 预设版本化 (PRESETS["v0"])
+├── config.py     # ScoringConfig/SearchConfig/PerceptionConfig 配置对象
 ├── state.py      # MoleculeFacts (预编译事实) + PerceptionState (bo/q/rad)
 ├── scoring.py    # Scorer: 向量化打分 + 三道合法性关 + 价态误差
 ├── search.py     # top-k 最大匹配播种 + beam 精修 (含电荷对移动)
@@ -43,20 +43,20 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 
 1. **radical 罚的摆位策略 `Σ ceil(rad_atom/2)`**: spec §2.2 说 "rad 罚只数单电子总数不分空间分布"。实测定性 (定案): 氮宾目标态 (C–N 单键+N rad2) 与劈裂态 (C=N+N/O 各 rad1) 对打分器**逐特征全同**——键数、电荷、rad 总数、到典型价的 gap 全部相等, 唯一差异是 2 个单电子的摆位; 几何证据 (C–N 1.299 Å 更近 C=N 双键标准长) 甚至偏向劈裂态, 即 xyz 内不存在任何能裁决此对的信号。ceil 因此是显式的摆位策略 (选"集中"), 非物理推导, 也不是自旋裁决 (同键同电荷同 rad 的自旋组态对得分恒等); 与测试集类别标签一致, 拍板保留。
 2. **valence_error 立方 + 电荷感知参考价**: spec 移植 xyzgraph 的线性 gap×5。实测 charge-mismatch_05: 目标解 [C]=[O+][O-] (电荷 ~41 分) 稳定败给 "全部单键 + 自由基劈裂" 的离解式读法 (rad 罚 4 分)。改 gap³ × 6 且参考价表并入解析 cap (O⁺ 三键 = 氧鎓合法价, O⁻ 一键): gap 1 (芳环 S、onium) 罚 6, gap ≥ 2 (离解式读法标志) 罚 48+。根因: spec 权重体系继承自 xyzgraph, 而其搜索空间不含"降 π + 劈自由基"类状态, 无需防离解式读法; 我们把 radical 提为一等公民后需要配套守门罚项。
-3. **给定 charge/multiplicity 的违约 raise**: spec §2.4 只对 multiplicity 奇偶预检报错。实现加终检: 总电荷未精确达成 → PerceptionError (描述的是另一种离子); mult−1 个单电子无处安放 → PerceptionError; 价态上限违约保持软约束 (n-5bond 类无八隅合法解, 最不坏解返回, 与公用测试集路线 C 哲学一致)。reader 侧连带契约变化: "阳离子几何 + total_charge=0 必抛" 改为返回 charge=0 的最不坏解 (对应旧测试已更新)。
+3. **charge/multiplicity 的违约 raise**: 实现有 multiplicity 奇偶预检与终检。总电荷未精确达成 → PerceptionError (描述的是另一种离子); mult−1 个单电子无处安放 → PerceptionError; 价态上限违约保持软约束 (n-5bond 类无八隅合法解, 最不坏解返回, 与公用测试集路线 C 哲学一致)。reader 侧"阳离子几何 + total_charge=0"若电子数与默认 multiplicity=1 奇偶冲突, 也在预检直接抛出 PerceptionError, 不生成中性单重态的最不坏解。
 
 另有两处张力取舍: 几何项参考位按键级分档 (单 .45/双 .39/叁 .35, 标准键长实测), 替代 spec 转述的单一 0.40; H/He 价态上限用 duet 公式 min(VE−q, 2−VE+q) (H⁻ 成键被排除——键合氢化物是配位语义, 属金属/配位范畴, 见 §2), 由此产生的行为变化: 乙基铵几何强行中性化时, 旧版输出 [NH3+][H-·] (平值 cap 2 放水出的"合法"读法), 现版返回带奇偶违约的中性最不坏解 (已穷证该输入在固定骨架下无零违约读法)。
 
 ## 6. 搜索空间
 
 - 播种: `_slot_count` (need + spare, 第一/二周期 pi-cap 约束) → 仅两端皆有槽位的键入候选 → 最大基数贪心 + drop-one 扰动 top-k 枚举 (k=8)。低基数匹配不播 (曾引入导致离解式读法入种子空间, 已撤)。
-- charge 语义 (2026-11-28 定案): `charge=None` 是 `charge=0` 的别名——搜索从不发明净电荷, "自由电子账"与"中性约束"在本实现中行为重合 (内盐读法在两者下都可达且按打分裁决); no-charge 的独立 radical 路径 (奇偶最小值, 曾导致氮宾在两模式下输出不同) 已删除, 两条输入统一走 `_balance_charges` 的选档机制。perceive 的 API 保留 None 参数以兼容调用方, 内部归一为 0; reader 侧本就已做此归一。
+- charge/multiplicity 语义 (2026-11-28 定案): `charge=None` 是 `charge=0` 的别名——搜索从不发明净电荷, "自由电子账"与"中性约束"在本实现中行为重合 (内盐读法在两者下都可达且按打分裁决); no-charge 的独立 radical 路径 (奇偶最小值, 曾导致氮宾在两模式下输出不同) 已删除, 两条输入统一走 `_balance_charges` 的选档机制。`multiplicity=None` 同样归一为 1 并执行奇偶预检; 奇数电子体系须显式给出与电子数奇偶相容的 multiplicity。perceive 的 API 保留 None 参数以兼容调用方, 在入口处统一归一化; `MoleculeFacts`、Scorer 和搜索内部只接受归一化后的 int。
 - beam (仅当最优种子含违约时启动): 单边 ±1、电子守恒交换 (降违规键 + 升缺口键, spec §4.2.1 A/B 类)、电荷对移动 (相邻原子 +1/−1, ozone 式 onium 修复; charge-mismatch_05 目标解的唯一入口)。修复时 rad 层级取价差最小且 ≤2。
 - 合法性三道关 (scoring `_violation_units`): 价态上限 (第一/二周期公式, 含 rad 占额度) / 原子电子账奇偶 / 非负; 外加总电荷与 multiplicity 下界两道全局关。
 
 ## 7. 校准结论 (scripts/calibrate_perception.py)
 
-radical_weight × charge 罚形状扫描 (2026-11-27, 含内盐判据): w ≥ 16 后臭氧/硝酸翻正为内盐读法且 25 文件 0 diff、氮宾/cm05 不变、O₂ 三线态可达; w ≤ 14 时内盐判据失败。默认 16 为扫描下界。core_gcn1 对照抽样 (spec 任务 5) 未执行, 留作 molcast 接管线时的回归项。
+2026-11-27 的 `radical_weight × charge 罚形状` 历史扫描 (含内盐判据) 表明: w ≥ 16 后臭氧/硝酸翻正为内盐读法且 25 文件 0 diff、氮宾/cm05 不变、O₂ 三线态可达; w ≤ 14 时内盐判据失败。随后默认取 20 以增大内盐判据余量。当前形式电荷固定为 q² 罚: 整数电荷下 hybrid `max(q², |q|)` 恒等于 quadratic, linear 则不再作为可配置形状; 校准脚本仅扫描 radical_weight。core_gcn1 对照抽样 (spec 任务 5) 未执行, 留作 molcast 接管线时的回归项。
 
 ## 8. 已知边界
 
