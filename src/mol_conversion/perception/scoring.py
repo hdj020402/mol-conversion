@@ -39,7 +39,7 @@ from .state import MoleculeFacts, PerceptionState
 
 def _polar_pairs(q: np.ndarray, edge_u: np.ndarray, edge_v: np.ndarray) -> int:
     """Bonded opposite-sign charge pairs (each folds two charged sites
-    into one polar bond; reference: xyzgraph scoring_arrays.py)."""
+    into one polar bond)."""
     charged = q != 0
     return int(
         np.count_nonzero(
