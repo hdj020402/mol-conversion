@@ -6,6 +6,7 @@ from pathlib import Path
 from rdkit import Chem
 from rdkit.Chem import AllChem
 from mol_conversion import MemoryConverter, MolecularReader
+from mol_conversion.perception import PerceptionError
 
 
 class TestMemoryConverter:
@@ -271,10 +272,12 @@ class TestMemoryConverter:
         with pytest.raises(ValueError, match="contradicts"):
             self._read(xyz, formal_charges=charges, total_charge=2)
 
-    def test_wrong_total_charge_raises(self, cation_data):
+    def test_wrong_total_charge_parity_conflict_raises(self, cation_data):
+        """The odd-electron neutral reading is incompatible with the
+        reader's default singlet multiplicity."""
         xyz, _ = cation_data
-        with pytest.raises(ValueError):
-            self._read(xyz, total_charge=0)  # cation geometry can't be neutral
+        with pytest.raises(PerceptionError, match="parity conflict"):
+            self._read(xyz, total_charge=0)
 
     def test_total_charge_zero_neutral_equiv(self, test_xyz_string):
         mol_none = self._read(test_xyz_string)
