@@ -1,8 +1,8 @@
 """Element data tables for the perception subpackage.
 
-Valence and valence-electron data comes from RDKit's ``PeriodicTable``
-(``GetValenceList`` / ``GetNOuterElecs``). RDKit has no built-in Pauling
-electronegativity table, so one is bundled here.
+Valence-electron counts and van der Waals radii come from RDKit's
+``PeriodicTable``. RDKit has no built-in Pauling electronegativity
+table, so one is bundled here.
 
 This module is a data holder, not a public API — import it through
 ``mol_conversion.perception``.
@@ -125,6 +125,12 @@ _PERIOD_2 = frozenset(range(3, 11))
 
 
 @lru_cache(maxsize=None)
+def vdw_radius(atomic_number: int) -> float:
+    """Van der Waals radius in angstrom from RDKit's periodic table."""
+    return PT.GetRvdw(atomic_number)
+
+
+@lru_cache(maxsize=None)
 def valence_electrons(atomic_number: int) -> int:
     """Valence-electron count from RDKit's periodic table."""
     return PT.GetNOuterElecs(atomic_number)
@@ -138,20 +144,28 @@ def shell(atomic_number: int) -> int:
     of scope."""
     if atomic_number in _PERIOD_1:
         return 2
-    if atomic_number in _PERIOD_2:
+    elif atomic_number in _PERIOD_2:
         return 8
-    return 18
+    else:
+        return 18
 
 
-def valence_cap(ve, shell, charge):
+def valence_cap(
+    ve: int | np.integer | np.ndarray,
+    shell: int | np.integer | np.ndarray,
+    charge: int | np.integer | np.ndarray,
+) -> int | np.ndarray:
     """Maximum total explicit valence (bond-order sum + radical
     electrons): ``min(ve - charge, shell - ve + charge)``. Accepts
-    scalars (returns scalar) or equal-length arrays (returns array)."""
-    ve = np.asarray(ve)
-    shell = np.asarray(shell)
-    charge = np.asarray(charge)
-    cap = np.minimum(ve - charge, shell - ve + charge)
-    if ve.ndim == 0 and shell.ndim == 0 and charge.ndim == 0:
+    scalars (returns scalar) or broadcast-compatible arrays (returns
+    array)."""
+    ve_array = np.asarray(ve)
+    shell_array = np.asarray(shell)
+    charge_array = np.asarray(charge)
+    cap: np.ndarray = np.minimum(
+        ve_array - charge_array, shell_array - ve_array + charge_array
+    )
+    if ve_array.ndim == 0 and shell_array.ndim == 0 and charge_array.ndim == 0:
         return int(cap)
     return cap
 

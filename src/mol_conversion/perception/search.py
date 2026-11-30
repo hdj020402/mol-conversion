@@ -60,7 +60,8 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
         deg[j] += 1
     shell_room = facts.shells - facts.valence_electrons + 1 - deg
     nb_electrons = facts.valence_electrons - deg
-    return np.maximum(np.minimum(nb_electrons, shell_room), 0)
+    slots: np.ndarray = np.maximum(np.minimum(nb_electrons, shell_room), 0)
+    return slots
 
 
 def enumerate_top_matchings(
@@ -398,7 +399,7 @@ def _repair_ledger(scorer: Scorer, state: PerceptionState) -> None:
     np.add.at(bo_sum, scorer.edge_v, bo)
     nb = scorer.ve - state.charges - bo_sum
     rad = np.where(nb >= 0, np.mod(nb, 2), 0)
-    caps = tables.valence_cap(scorer.ve, scorer.shells, state.charges)
+    caps = np.asarray(tables.valence_cap(scorer.ve, scorer.shells, state.charges))
     over = (bo_sum + rad) - caps
     rad = np.where(over > 0, np.maximum(rad - over, 0), rad)
 
@@ -408,8 +409,6 @@ def _repair_ledger(scorer: Scorer, state: PerceptionState) -> None:
         r = int(rad[i])
         if r + 2 <= 2 and nb[i] >= r + 2:
             eff = scorer._eff_valences(i, int(state.charges[i]))
-            if not eff:
-                continue
             v_low = int(bo_sum[i]) + r
             v_high = v_low + 2
             gap_low = min(abs(v_low - a) for a in eff)
@@ -453,7 +452,7 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
     assert best is not None
 
     atom_units, global_units = scorer._violation_units(best.state)
-    if float(atom_units.sum() + global_units) > 0:
+    if atom_units + global_units > 0:
         repaired = beam_refine(scorer, best.state, cfg)
         rep_score = scorer.score(repaired)
         if rep_score < best.score or (

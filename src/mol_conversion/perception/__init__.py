@@ -38,17 +38,19 @@ def perceive(
     mol: Chem.Mol,
     charge: int | None = None,
     multiplicity: int | None = None,
-    config: PerceptionConfig | str | None = None,
+    config: PerceptionConfig | None = None,
 ) -> Chem.Mol:
     """Perceive bond orders / charges / radicals on a connected mol.
 
     Args:
         mol: Mol with one 3D conformer and skeleton bonds (e.g. from
             ``DetermineConnectivity``).  Not modified.
-        charge: optional total formal charge (hard constraint when
-            given; ``None`` leaves the ledger free).
-        multiplicity: optional spin multiplicity; lower bound on the
-            total radical-electron count (``1`` = no constraint).
+        charge: optional total formal charge (hard constraint);
+            ``None`` is an alias for 0.
+        multiplicity: optional spin multiplicity, normalised to 1 when
+            omitted. Requires at least ``multiplicity - 1`` radical
+            electrons with matching total-electron parity. This is a
+            lower bound, not an exact spin-state assignment.
         config: :class:`PerceptionConfig` override.
 
     Returns:
@@ -63,31 +65,26 @@ def perceive(
             topology-unreachable multiplicity constraints.
     """
     cfg = config if config is not None else PerceptionConfig()
-    # charge=None is an alias for charge=0: the search never invents
-    # net charge, so a free ledger and a neutral constraint coincide;
-    # radical/charge readings compete purely on score
-    if charge is None:
-        charge = 0
+    charge = 0 if charge is None else charge
+    multiplicity = 1 if multiplicity is None else multiplicity
     facts = _facts_from_mol(mol, charge, multiplicity)
 
-    if multiplicity is not None:
-        _check_multiplicity(facts, multiplicity)
+    _check_multiplicity(facts, multiplicity)
 
     scorer = Scorer(facts, cfg.scoring)
     result = search(facts, cfg, scorer)
 
-    # valence-cap breaches stay scored (least-bad state); a wrong
-    # total charge or unreachable multiplicity is a caller error
-    _atom_units, global_units = scorer._violation_units(result.state)
-    if int(global_units) > 0:
-        if int(result.state.charges.sum()) != facts.charge:
-            raise PerceptionError(
-                f"perception could not satisfy the requested total "
-                f"charge={charge} under the given connectivity "
-                f"(best state has total formal charge "
-                f"{int(result.state.charges.sum())}); no legal "
-                f"bond-order/charge/radical assignment exists"
-            )
+    # Check the two global constraints independently. Atom-level valence
+    # breaches stay scored so a least-bad state can be returned.
+    if int(result.state.charges.sum()) != facts.charge:
+        raise PerceptionError(
+            f"perception could not satisfy the requested total "
+            f"charge={charge} under the given connectivity "
+            f"(best state has total formal charge "
+            f"{int(result.state.charges.sum())}); no legal "
+            f"bond-order/charge/radical assignment exists"
+        )
+    if int(result.state.radicals.sum()) < multiplicity - 1:
         raise PerceptionError(
             f"perception could not satisfy the requested "
             f"multiplicity={multiplicity} under the given "
@@ -120,9 +117,7 @@ def perceive(
 # ---------------------------------------------------------------------------
 
 
-def _facts_from_mol(
-    mol: Chem.Mol, charge: int | None, multiplicity: int | None
-) -> MoleculeFacts:
+def _facts_from_mol(mol: Chem.Mol, charge: int, multiplicity: int) -> MoleculeFacts:
     conf = mol.GetConformer()
     if conf is None or not conf.Is3D():
         raise ValueError("perceive() requires a Mol with a 3D conformer")
@@ -139,8 +134,7 @@ def _facts_from_mol(
     if len(edges):
         edges = np.sort(edges, axis=1)  # canonical orientation i < j
         d = np.linalg.norm(pos[edges[:, 0]] - pos[edges[:, 1]], axis=1)
-        pt = Chem.GetPeriodicTable()
-        vdw = np.array([pt.GetRvdw(int(z)) for z in zs], dtype=float)
+        vdw = np.array([tables.vdw_radius(int(z)) for z in zs], dtype=float)
         vdw_sums = vdw[edges[:, 0]] + vdw[edges[:, 1]]
     else:
         d = np.zeros(0, dtype=float)
@@ -167,7 +161,7 @@ def _facts_from_mol(
 def _check_multiplicity(facts: MoleculeFacts, multiplicity: int) -> None:
     """Parity pre-check: exists R >= mult-1 with R ≡ N (mod 2),
     where N = sum(VE) - charge."""
-    n_elec = int(facts.valence_electrons.sum()) - (facts.charge or 0)
+    n_elec = int(facts.valence_electrons.sum()) - facts.charge
     r_min = multiplicity - 1
     if r_min < 0:
         raise PerceptionError(f"multiplicity must be >= 1, got {multiplicity}")

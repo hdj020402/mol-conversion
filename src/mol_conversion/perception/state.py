@@ -53,8 +53,8 @@ class MoleculeFacts:
         valence_electrons: (N,) int.
         shells: (N,) int, valence-shell capacity per atom (2/8/18).
         electronegativity: (N,) float, NaN where unknown.
-        charge: user-specified total charge (hard constraint) or None.
-        multiplicity: user-specified spin multiplicity or None.
+        charge: total formal charge.
+        multiplicity: spin multiplicity.
     """
 
     n_atoms: int
@@ -65,8 +65,8 @@ class MoleculeFacts:
     valence_electrons: np.ndarray
     shells: np.ndarray
     electronegativity: np.ndarray
-    charge: int | None
-    multiplicity: int | None
+    charge: int
+    multiplicity: int
 
     @property
     def n_bonds(self) -> int:

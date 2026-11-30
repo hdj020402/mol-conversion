@@ -1,6 +1,6 @@
 """Calibration sweep for the perception scorer (spec task 5).
 
-Scans ``radical_weight`` and the charge-penalty shape over the
+Scans ``radical_weight`` with the fixed quadratic charge penalty over the
 25-file shared regression set (plus the two dissected unit cases) and
 reports, per setting:
 
@@ -55,12 +55,11 @@ def _mol(path: Path):
     return mol, xyz
 
 
-def _check_dissected(mols):
-    ok_n = False
-    out = perceive(mols["nitrene-n-1bond_02.xyz"][0], charge=0)
+def _check_dissected(mols, cfg: PerceptionConfig):
+    out = perceive(mols["nitrene-n-1bond_02.xyz"][0], charge=0, config=cfg)
     smi = Chem.MolToSmiles(out)
     ok_n = smi == "[H]C([H])=C([H])C(=O)C([N])=O"
-    out = perceive(mols["charge-mismatch_05.xyz"][0], charge=0)
+    out = perceive(mols["charge-mismatch_05.xyz"][0], charge=0, config=cfg)
     orders = sorted(int(b.GetBondTypeAsDouble()) for b in out.GetBonds())
     qs = sorted(a.GetFormalCharge() for a in out.GetAtoms())
     ok_c = orders == [1, 2] and qs == [-1, 0, 1]
@@ -100,65 +99,60 @@ def _o2_triplet_boundary(cfg: PerceptionConfig) -> bool:
 
 def run(files, mols) -> list[dict]:
     rows = []
-    shapes = ["quadratic", "linear", "hybrid"]
     weights = [2.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0]
     for w in weights:
-        for shape in shapes:
-            cfg = PerceptionConfig(
-                scoring=replace(
-                    ScoringConfig(), radical_weight=w, charge_penalty_shape=shape
+        cfg = PerceptionConfig(
+            scoring=replace(ScoringConfig(), radical_weight=w),
+        )
+        t0 = time.time()
+        comp, sanitize_ok, max_bo = 0, 0, 0
+        for p in files:
+            mol, xyz = mols[p.name]
+            out = perceive(mol, charge=0, config=cfg)
+            n = int(xyz.splitlines()[0])
+            syms = [l.split()[0] for l in xyz.splitlines()[2 : 2 + n]]
+            if _formula(syms) == _formula([a.GetSymbol() for a in out.GetAtoms()]):
+                comp += 1
+            bo_max = max(
+                (
+                    int(sum(b.GetBondTypeAsDouble() for b in a.GetBonds()))
+                    for a in out.GetAtoms()
                 ),
+                default=0,
             )
-            t0 = time.time()
-            comp, sanitize_ok, max_bo = 0, 0, 0
-            for p in files:
-                mol, xyz = mols[p.name]
-                out = perceive(mol, charge=0, config=cfg)
-                n = int(xyz.splitlines()[0])
-                syms = [l.split()[0] for l in xyz.splitlines()[2 : 2 + n]]
-                if _formula(syms) == _formula([a.GetSymbol() for a in out.GetAtoms()]):
-                    comp += 1
-                bo_max = max(
-                    (
-                        int(sum(b.GetBondTypeAsDouble() for b in a.GetBonds()))
-                        for a in out.GetAtoms()
-                    ),
-                    default=0,
-                )
-                max_bo = max(max_bo, bo_max)
-                try:
-                    m2 = Chem.RWMol(out)
-                    for a in m2.GetAtoms():
-                        a.SetNoImplicit(False)
-                    Chem.SanitizeMol(m2)
-                    sanitize_ok += 1
-                except Exception:
-                    pass
-            ok_n, ok_c = _check_dissected(mols)
-            triplet = _o2_triplet_boundary(cfg)
-            zwit = _zwitterion_ok(cfg)
-            rows.append(
-                {
-                    "radical_weight": w,
-                    "charge_shape": shape,
-                    "composition": f"{comp}/{len(files)}",
-                    "nitrene_ok": ok_n,
-                    "cm05_ok": ok_c,
-                    "o2_triplet": triplet,
-                    "zwitterion": zwit,
-                    "sanitize_ok": f"{sanitize_ok}/{len(files)}",
-                    "max_bo": max_bo,
-                    "seconds": round(time.time() - t0, 1),
-                }
-            )
-            print(
-                f"w={w:<4} shape={shape:<10} comp={comp}/{len(files)} "
-                f"nitrene={'Y' if ok_n else 'n'} cm05={'Y' if ok_c else 'n'} "
-                f"zwit={'Y' if zwit else 'n'} "
-                f"O2triplet={'Y' if triplet else 'N'} "
-                f"sanitize={sanitize_ok}/{len(files)} maxBO={max_bo} "
-                f"({rows[-1]['seconds']}s)"
-            )
+            max_bo = max(max_bo, bo_max)
+            try:
+                m2 = Chem.RWMol(out)
+                for a in m2.GetAtoms():
+                    a.SetNoImplicit(False)
+                Chem.SanitizeMol(m2)
+                sanitize_ok += 1
+            except Exception:
+                pass
+        ok_n, ok_c = _check_dissected(mols, cfg)
+        triplet = _o2_triplet_boundary(cfg)
+        zwit = _zwitterion_ok(cfg)
+        rows.append(
+            {
+                "radical_weight": w,
+                "composition": f"{comp}/{len(files)}",
+                "nitrene_ok": ok_n,
+                "cm05_ok": ok_c,
+                "o2_triplet": triplet,
+                "zwitterion": zwit,
+                "sanitize_ok": f"{sanitize_ok}/{len(files)}",
+                "max_bo": max_bo,
+                "seconds": round(time.time() - t0, 1),
+            }
+        )
+        print(
+            f"w={w:<4} comp={comp}/{len(files)} "
+            f"nitrene={'Y' if ok_n else 'n'} cm05={'Y' if ok_c else 'n'} "
+            f"zwit={'Y' if zwit else 'n'} "
+            f"O2triplet={'Y' if triplet else 'N'} "
+            f"sanitize={sanitize_ok}/{len(files)} maxBO={max_bo} "
+            f"({rows[-1]['seconds']}s)"
+        )
     return rows
 
 
@@ -180,7 +174,7 @@ def main():
     if bad:
         print(
             "\nWARNING: O2 triplet or zwitterion reading unreachable at "
-            + ", ".join(f"w={r['radical_weight']}/{r['charge_shape']}" for r in bad)
+            + ", ".join(f"w={r['radical_weight']}" for r in bad)
         )
     else:
         print("\nO2 triplet boundary: OK across the full scan")

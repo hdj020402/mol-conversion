@@ -9,8 +9,9 @@ mol-utils-shared-tests/xyzgraph-cheminf-spec.md §4:
   with C rad 2, bond orders (2, 1), no atom with bond-order sum > 3
   (spec §4.2);
 * charge/multiplicity input semantics (spec §2.4): CH₃ three-state
-  ambiguity resolved by charge; O₂ triplet forced by multiplicity;
-  parity errors raise.
+  ambiguity resolved by charge; the default singlet rejects odd electron
+  counts, while an explicit doublet admits CH₃·; O₂ triplet forced by
+  multiplicity; parity errors raise.
 
 The 25-file regression (composition + no-raise + InChI/SMILES triple
 check, spec §2.7) lives in TestPerceptionRegression and needs the
@@ -26,6 +27,10 @@ from rdkit import Chem
 from rdkit.Chem import AllChem, rdDetermineBonds
 
 from mol_conversion.perception import PerceptionError, perceive
+from mol_conversion.perception.config import ScoringConfig
+from mol_conversion.perception.scoring import Scorer
+from mol_conversion.perception.state import PerceptionState
+from mol_conversion.perception.tables import valence_cap, vdw_radius
 
 SHARED_TESTS = Path(
     "/home2/hdj/toolkits/mol-utils/mol-utils-shared-tests/rdkit-xyz-problems/xyz"
@@ -180,19 +185,18 @@ class TestChargeSemantics:
         assert sum(_charges(out)) == -1
         assert sum(_radicals(out)) == 0
 
-    def test_ch3_neutral_is_radical(self, ch3):
-        """charge=None (or 0) with 9 electrons: the median reading is
-        the neutral radical, not a hidden charge."""
-        out = perceive(ch3, charge=None)
+    @pytest.mark.parametrize("charge", [None, 0])
+    def test_ch3_neutral_doublet_is_radical(self, ch3, charge):
+        """An odd-electron neutral fragment requires doublet multiplicity."""
+        out = perceive(ch3, charge=charge, multiplicity=2)
         assert sum(_charges(out)) == 0
         assert sum(_radicals(out)) == 1
 
-    def test_no_charge_input_is_not_pretend_neutral(self, ch3):
-        """None ≠ 'guess then constrain' (xyzgraph's CH₃ → CH₃⁻
-        behaviour): the radical reading must be reachable."""
-        out = perceive(ch3, charge=None)
-        assert sum(_charges(out)) == 0
-        assert sum(_radicals(out)) == 1
+    @pytest.mark.parametrize("charge", [None, 0])
+    def test_ch3_default_singlet_parity_conflict(self, ch3, charge):
+        """The default multiplicity=1 is incompatible with nine electrons."""
+        with pytest.raises(PerceptionError, match="multiplicity=1.*parity"):
+            perceive(ch3, charge=charge)
 
     def test_water_closed_shell(self):
         out = perceive(
@@ -313,6 +317,50 @@ class TestSanitizeTier:
         out2 = perceive(phenol_like, charge=0)
         Chem.SanitizeMol(out2)
         assert any(b.GetIsAromatic() for b in out2.GetBonds())
+
+
+class TestScoringInternals:
+    """Normalised facts, scalar violation units and shared score terms."""
+
+    def test_vdw_radius_uses_rdkit_table(self):
+        pt = Chem.GetPeriodicTable()
+        assert vdw_radius(8) == pt.GetRvdw(8)
+
+    def test_valence_cap_scalar_and_broadcast_array(self):
+        assert valence_cap(6, 8, 1) == 3
+        caps = valence_cap(np.array([4, 6]), 8, np.array([0, 1]))
+        assert isinstance(caps, np.ndarray)
+        assert caps.tolist() == [4, 3]
+
+    def test_score_breakdown_and_normalised_constraints(self):
+        mol = _mol_from_xyz(
+            "3\n\n"
+            "O    0.000000    0.000000    0.117300\n"
+            "H    0.000000    0.757200   -0.469200\n"
+            "H    0.000000   -0.757200   -0.469200\n"
+        )
+        from mol_conversion.perception import _facts_from_mol
+
+        facts = _facts_from_mol(mol, 0, 1)
+        assert facts.charge == 0
+        assert facts.multiplicity == 1
+
+        scorer = Scorer(facts, ScoringConfig())
+        state = PerceptionState(
+            bond_orders=np.ones(2, dtype=np.int64),
+            charges=np.zeros(3, dtype=np.int64),
+            radicals=np.zeros(3, dtype=np.int64),
+        )
+        assert scorer._violation_units(state) == (0, 0)
+        terms = scorer.breakdown(state)
+        assert sum(terms.values()) == scorer.score(state) == 0.0
+
+        state.charges[0] = 1
+        assert scorer._violation_units(state) == (1, 1)
+        terms = scorer.breakdown(state)
+        assert terms["violation"] == 4000.0
+        assert terms["formal_charge"] == 10.0
+        assert sum(terms.values()) == scorer.score(state)
 
 
 class TestValenceBasics:

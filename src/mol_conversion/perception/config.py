@@ -1,21 +1,20 @@
 """Configuration objects for the perception subpackage.
 
-All scoring weights, penalty shapes and search parameters. Weight
-rationales are recorded in docs/perception-notes.md.
+All scoring weights and search parameters. Weight rationales are
+recorded in docs/perception-notes.md.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Literal
 
-ChargePenaltyShape = Literal["quadratic", "linear", "hybrid"]
 SanitizeTier = Literal["off", "check", "strict"]
 
 
 @dataclass(frozen=True)
 class ScoringConfig:
-    """Scoring weights and shapes (lower score is better)."""
+    """Scoring weights and electronegativity anchors (lower is better)."""
 
     violation_weight: float = 1000.0
 
@@ -24,9 +23,6 @@ class ScoringConfig:
     electronegativity_weight: float = 1.0
     valence_error_weight: float = 6.0
     radical_weight: float = 20.0
-
-    # per-atom charge penalty: q² (default) / |q| / max(q², |q|)
-    charge_penalty_shape: ChargePenaltyShape = "quadratic"
 
     # EN window anchors: negative charge is free at chi_hi (oxygen,
     # the canonical negative-charge host), positive at chi_lo (carbon,
