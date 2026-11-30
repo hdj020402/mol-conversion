@@ -3,7 +3,11 @@
 ``perceive`` assigns integer bond orders, per-atom formal charges and
 radical-electron counts on a Mol with a 3D conformer and skeleton
 connectivity, by minimising an explicit scoring function over the
-electron-ledger state space. Design notes: docs/perception-notes.md.
+electron-ledger state space.
+
+The scoring-term structure and several defaults borrow from xyzgraph
+(https://github.com/aligfellow/xyzgraph, MIT); deviations are
+recorded in docs/perception-notes.md.
 """
 
 from __future__ import annotations

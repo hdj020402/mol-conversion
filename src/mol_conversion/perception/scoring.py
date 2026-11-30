@@ -1,10 +1,7 @@
 """Vectorised scoring for perception states.
 
 Per-molecule arrays are precompiled once; scoring a state is a handful
-of numpy operations. Lower score is better. The scoring-term structure
-(penalty terms, weights, the polar-bond fold) borrows from xyzgraph
-(https://github.com/aligfellow/xyzgraph, MIT); deviations are recorded
-in docs/perception-notes.md.
+of numpy operations. Lower score is better.
 
 Terms (weight, per-unit semantics):
 
@@ -175,10 +172,9 @@ class Scorer:
         score = cfg.violation_weight * violation**2
 
         # --- formal charge / charged sites --------------------------------
-        # charged-atoms term with the polar-bond fold (reference:
-        # xyzgraph scoring_arrays.py, opposite charges across a bond
-        # write one polar bond, not two separate charges): each
-        # bonded opposite-sign pair reduces the site count by one.
+        # charged-atoms term with the polar-bond fold: each bonded
+        # opposite-sign pair reduces the site count by one (see
+        # _polar_pairs)
         charge_pen = self._charge_penalty(q)
         score += cfg.formal_charge_weight * float(charge_pen.sum())
         score += cfg.charged_atoms_weight * (
@@ -187,8 +183,7 @@ class Scorer:
 
         # --- electronegativity ---------------------------------------------
         # negative charge on a low-chi atom is expensive, positive on
-        # a high-chi one (reference: xyzgraph scoring_arrays.py —
-        # fc<0 pays 0.5*(chi_hi-chi), fc>0 pays 0.5*(chi-chi_lo))
+        # a high-chi one
         chi = self.chi
         neg = np.clip(-q, 0, None)
         pos = np.clip(q, 0, None)
