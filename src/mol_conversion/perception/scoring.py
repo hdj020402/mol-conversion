@@ -31,9 +31,15 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import tables
 from .config import ScoringConfig
 from .state import MoleculeFacts, PerceptionState
+from .utils import (
+    bo_sum,
+    effective_valences,
+    nonbonding,
+    typical_valences,
+    valence_cap,
+)
 
 
 def _polar_pairs(q: np.ndarray, edge_u: np.ndarray, edge_v: np.ndarray) -> int:
@@ -57,9 +63,7 @@ class Scorer:
         self.e = facts.n_bonds
 
         self.ve = facts.valence_electrons.astype(np.int64)
-        self.chi = np.where(
-            np.isnan(facts.electronegativity), 0.0, facts.electronegativity
-        )
+        self.chi = facts.electronegativity
 
         self.edge_u = facts.edges[:, 0].astype(np.int64)
         self.edge_v = facts.edges[:, 1].astype(np.int64)
@@ -67,7 +71,7 @@ class Scorer:
         self.shells = facts.shells
 
         self.typical = [
-            tables.typical_valences(int(v), int(sh))
+            typical_valences(int(v), int(sh))
             for v, sh in zip(facts.valence_electrons, facts.shells)
         ]
 
@@ -89,15 +93,13 @@ class Scorer:
         q = state.charges
         rad = state.radicals
 
-        bo_sum = np.zeros(self.n, dtype=np.int64)
-        np.add.at(bo_sum, self.edge_u, bo)
-        np.add.at(bo_sum, self.edge_v, bo)
+        bond_sums = bo_sum(self.facts.edges, bo, self.n)
 
-        cap = tables.valence_cap(self.ve, self.shells, q)
-        total_valence = bo_sum + rad
+        cap = valence_cap(self.ve, self.shells, q)
+        total_valence = bond_sums + rad
         cap_units = np.maximum(total_valence - cap, 0)
 
-        nb_total = self.ve - q - bo_sum
+        nb_total = nonbonding(self.ve, q, bond_sums)
         parity_units = (rad - nb_total) % 2
         neg_units = np.maximum(rad - nb_total, 0)
 
@@ -107,14 +109,6 @@ class Scorer:
         mult_units = max(0, self.min_total_rad - int(rad.sum()))
 
         return atom_units, charge_units + mult_units
-
-    def _eff_valences(self, i: int, qi: int) -> list[int]:
-        """Typical valences at the atom's current charge: the neutral
-        ladder filtered by the charge-aware cap, plus the cap itself
-        (the cap is a legal valence at that charge — oxonium O+ holds
-        3 bonds, carbanion C- holds 3)."""
-        cap = int(tables.valence_cap(self.ve[i], self.shells[i], qi))
-        return sorted({a for a in self.typical[i] if a <= cap} | {cap})
 
     def _score_terms(self, state: PerceptionState) -> dict[str, float]:
         """Weighted score terms, shared by scoring and diagnostics."""
@@ -126,9 +120,7 @@ class Scorer:
         atom_units, global_units = self._violation_units(state)
         violation_units = atom_units + global_units
 
-        bo_sum = np.zeros(self.n, dtype=np.int64)
-        np.add.at(bo_sum, self.edge_u, bo)
-        np.add.at(bo_sum, self.edge_v, bo)
+        bond_sums = bo_sum(self.facts.edges, bo, self.n)
 
         charged_sites = int((q != 0).sum()) - _polar_pairs(q, self.edge_u, self.edge_v)
 
@@ -140,8 +132,8 @@ class Scorer:
         )
 
         valence_error = 0
-        for i, total in enumerate(bo_sum + rad):
-            eff = self._eff_valences(i, int(q[i]))
+        for i, total in enumerate(bond_sums + rad):
+            eff = effective_valences(int(self.ve[i]), int(self.shells[i]), int(q[i]))
             gap = min(abs(int(total) - a) for a in eff)
             valence_error += gap**3
 

@@ -151,7 +151,7 @@ def _facts_from_mol(mol: Chem.Mol, charge: int, multiplicity: int) -> MoleculeFa
         ),
         shells=np.array([tables.shell(int(z)) for z in zs], dtype=np.int64),
         electronegativity=np.array(
-            [tables.ELECTRONEGATIVITY.get(int(z), np.nan) for z in zs], dtype=float
+            [tables.ELECTRONEGATIVITY.get(int(z), 0.0) for z in zs], dtype=float
         ),
         charge=charge,
         multiplicity=multiplicity,

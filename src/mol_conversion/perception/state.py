@@ -52,7 +52,7 @@ class MoleculeFacts:
         vdw_sums: (E,) float, vdW radii sums per edge (seed weights).
         valence_electrons: (N,) int.
         shells: (N,) int, valence-shell capacity per atom (2/8/18).
-        electronegativity: (N,) float, NaN where unknown.
+        electronegativity: (N,) float; unknown values are zero.
         charge: total formal charge.
         multiplicity: spin multiplicity.
     """

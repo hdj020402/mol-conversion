@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-import numpy as np
 from rdkit import Chem
 
 PT = Chem.GetPeriodicTable()
@@ -148,37 +147,3 @@ def shell(atomic_number: int) -> int:
         return 8
     else:
         return 18
-
-
-def valence_cap(
-    ve: int | np.integer | np.ndarray,
-    shell: int | np.integer | np.ndarray,
-    charge: int | np.integer | np.ndarray,
-) -> int | np.ndarray:
-    """Maximum total explicit valence (bond-order sum + radical
-    electrons): ``min(ve - charge, shell - ve + charge)``. Accepts
-    scalars (returns scalar) or broadcast-compatible arrays (returns
-    array)."""
-    ve_array = np.asarray(ve)
-    shell_array = np.asarray(shell)
-    charge_array = np.asarray(charge)
-    cap: np.ndarray = np.minimum(
-        ve_array - charge_array, shell_array - ve_array + charge_array
-    )
-    if ve_array.ndim == 0 and shell_array.ndim == 0 and charge_array.ndim == 0:
-        return int(cap)
-    return cap
-
-
-@lru_cache(maxsize=None)
-def typical_valences(ve: int, shell: int) -> tuple[int, ...]:
-    """Typical-valence ladder for radical-level selection and the
-    valence-error soft penalty: start at the octet complement
-    ``8 - ve`` (clipped to the cap), step 2 — one lone pair exchanged
-    for one double bond — up to the neutral cap. S -> (2, 4, 6),
-    Cl -> (1, 3, 5, 7), N -> (3,). Known gaps: inert-pair 2-valence of
-    heavy p-block (Sn/Pb) and odd d-block valences are not in the
-    ladder and take a soft gap penalty."""
-    cap = valence_cap(ve, shell, 0)
-    v0 = min(max(8 - ve, 0), cap)
-    return tuple(range(v0, cap + 1, 2))
