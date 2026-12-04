@@ -12,13 +12,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import tables
 from .config import PerceptionConfig
 from .scoring import Scorer
 from .state import MoleculeFacts, PerceptionState
-
-Pair = tuple[int, int]  # (atom_i, atom_j) with i < j
-
+from .utils import (
+    bo_sum,
+    degrees,
+    effective_valences,
+    nonbonding,
+    typical_valences,
+    valence_cap,
+)
 
 # ---------------------------------------------------------------------------
 # Seeding: top-k maximum matchings over pi slots
@@ -32,19 +36,9 @@ class SearchResult:
     from_beam: bool
 
 
-def _bonded_pair_weights(
-    facts: MoleculeFacts,
-) -> dict[Pair, float]:
-    """Closeness weight per bonded pair: 1 - d / vdw_sum (shorter bonds
-    are likelier pi sites)."""
-    weights: dict[Pair, float] = {}
-    for (i, j), d, v in zip(facts.edges, facts.distances, facts.vdw_sums):
-        i, j = int(i), int(j)
-        if i > j:
-            i, j = j, i
-        if v > 0:
-            weights[(i, j)] = 1.0 - float(d) / float(v)
-    return weights
+def _bonded_pair_weights(facts: MoleculeFacts) -> np.ndarray:
+    """Closeness per skeleton edge: shorter bonds are likelier pi sites."""
+    return 1.0 - facts.distances / facts.vdw_sums
 
 
 def _slot_count(facts: MoleculeFacts) -> np.ndarray:
@@ -54,10 +48,7 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
     account and the shell headroom (with the +1 onium-donation
     allowance: an O⁺/N⁺ centre can host one bond beyond its neutral
     octet), whichever runs out first."""
-    deg = np.zeros(facts.n_atoms, dtype=np.int64)
-    for i, j in facts.edges:
-        deg[i] += 1
-        deg[j] += 1
+    deg = degrees(facts.edges, facts.n_atoms)
     shell_room = facts.shells - facts.valence_electrons + 1 - deg
     nb_electrons = facts.valence_electrons - deg
     slots: np.ndarray = np.maximum(np.minimum(nb_electrons, shell_room), 0)
@@ -65,48 +56,50 @@ def _slot_count(facts: MoleculeFacts) -> np.ndarray:
 
 
 def enumerate_top_matchings(
-    pair_weights: dict[Pair, float],
+    facts: MoleculeFacts,
+    pair_weights: np.ndarray,
     slots: np.ndarray,
     k: int,
-) -> list[list[Pair]]:
-    """Best-first enumeration of slot-capacity matchings over the bonded
-    pairs, maximum total pairs first then by total weight, bounded to
-    ``k`` results.  Each atom can be matched ``slots[a]`` times (one
-    slot per matched pair), and the same pair can appear twice — two
-    pairs on one edge are how a triple bond enters the seed space.
-    Only pairs with slots on both atoms are candidates (H never has
-    slots)."""
-    capacity = {int(a): int(s) for a, s in enumerate(slots) if s > 0}
-    candidates = sorted(
-        ((i, j), w)
-        for (i, j), w in pair_weights.items()
-        if i in capacity and j in capacity and w > 0.0
+) -> list[list[int]]:
+    """Best-first enumeration of slot-capacity matchings, ordered by
+    total weight then pair count and bounded to ``k`` results. Each atom
+    can be matched ``slots[a]`` times (one slot per matched edge), and the same edge can appear twice — two matches
+    on one edge are how a triple bond enters the seed space. Only edges
+    with slots on both atoms are candidates (H never has slots)."""
+    capacity = slots.astype(np.int64, copy=True)
+    candidate_edges = np.flatnonzero(
+        (pair_weights > 0.0)
+        & (capacity[facts.edges[:, 0]] > 0)
+        & (capacity[facts.edges[:, 1]] > 0)
     )
-    candidates.sort(key=lambda kv: -kv[1])
-    results: list[list[Pair]] = []
-    seen: set[tuple[Pair, ...]] = set()
+    candidate_edges = candidate_edges[
+        np.argsort(-pair_weights[candidate_edges], kind="stable")
+    ]
+    results: list[list[int]] = []
+    seen: set[tuple[int, ...]] = set()
 
-    def greedy(forced: list[Pair], banned: Pair | None) -> list[Pair]:
-        remaining = dict(capacity)
-        out: list[Pair] = []
-        for i, j in forced:
+    def greedy(forced: list[int], banned: int | None) -> list[int]:
+        remaining = capacity.copy()
+        out = list(forced)
+        for e in forced:
+            i, j = facts.edges[e]
             remaining[i] -= 1
             remaining[j] -= 1
-            out.append((i, j))
-        for (i, j), _w in candidates:
-            if (i, j) == banned:
+        for e in candidate_edges:
+            if e == banned:
                 continue
-            while remaining.get(i, 0) > 0 and remaining.get(j, 0) > 0:
+            i, j = facts.edges[e]
+            while remaining[i] > 0 and remaining[j] > 0:
                 remaining[i] -= 1
                 remaining[j] -= 1
-                out.append((i, j))
+                out.append(int(e))
         return out
 
-    def weight(matching: list[Pair]) -> float:
-        return sum(pair_weights.get(p, 0.0) for p in matching)
+    def weight(matching: list[int]) -> float:
+        return float(pair_weights[matching].sum())
 
     first = greedy([], None)
-    frontier: list[tuple[float, int, list[Pair]]] = []
+    frontier: list[tuple[float, int, list[int]]] = []
     if first:
         frontier.append((-weight(first), -len(first), first))
     else:
@@ -119,16 +112,15 @@ def enumerate_top_matchings(
             continue
         seen.add(key)
         results.append(matching)
-        # drop one occurrence at a time (a duplicated pair must be
-        # droppable singly, or the C=C=O -> drop-one-triple-pair path
-        # to the double/double matching never generates)
-        for idx in range(len(matching)):
+        # Drop one occurrence at a time: a duplicated edge must be
+        # droppable singly, or C=C=O cannot reach double/double from the
+        # triple-pair seed.
+        for idx, drop in enumerate(matching):
             rest = matching[:idx] + matching[idx + 1 :]
-            drop = matching[idx]
             new = greedy(rest, drop)
             for cand in (new, rest):
-                # the empty matching is not a seed (atomised
-                # all-single readings with no pi exploration)
+                # The empty matching is not a seed (atomised all-single
+                # readings with no pi exploration).
                 if not cand:
                     continue
                 newkey = tuple(sorted(cand))
@@ -146,28 +138,15 @@ def enumerate_top_matchings(
 
 def _state_from_matching(
     facts: MoleculeFacts,
-    matching: list[Pair],
-    charge: int | None,
+    matching: list[int],
+    charge: int,
 ) -> PerceptionState:
-    """Build a start state from a pi matching: matched pairs raise the
-    edge's bond order (two pairs on one edge = triple); charges and
-    radicals are ledger-balanced when charge is given, parity-legal
-    otherwise."""
-    edge_index = {
-        (int(min(i, j)), int(max(i, j))): e for e, (i, j) in enumerate(facts.edges)
-    }
+    """Build a start state from a pi matching: matched edges raise the
+    bond order (two matches on one edge = triple); charges and radicals
+    are ledger-balanced."""
     bo = np.ones(facts.n_bonds, dtype=np.int64)
-    for i, j in matching:
-        key = (min(i, j), max(i, j))
-        e = edge_index.get(key)
-        if e is None:
-            continue  # defensive: pairs only come from bonded pairs
-        bo[e] += 1
-    if charge is not None:
-        q, rad = _balance_charges(facts, bo, charge)
-    else:
-        q = np.zeros(facts.n_atoms, dtype=np.int64)
-        rad = np.zeros(facts.n_atoms, dtype=np.int64)
+    np.add.at(bo, matching, 1)
+    q, rad = _balance_charges(facts, bo, charge)
 
     return PerceptionState(bo, q, rad)
 
@@ -182,25 +161,24 @@ def _balance_charges(
     atoms with a spare electron.  A feasible start, not an optimum —
     the scorer ranks alternatives and the beam can repair."""
     ve = facts.valence_electrons.astype(np.int64)
-    bo_sum = np.zeros(facts.n_atoms, dtype=np.int64)
-    for e, (i, j) in enumerate(facts.edges):
-        bo_sum[i] += bo[e]
-        bo_sum[j] += bo[e]
+    bo_sums = bo_sum(facts.edges, bo, facts.n_atoms)
 
     q = np.zeros(facts.n_atoms, dtype=np.int64)
 
-    chi = np.where(np.isnan(facts.electronegativity), -1.0, facts.electronegativity)
+    chi = facts.electronegativity
 
     remaining = charge
+    nb = nonbonding(ve, q, bo_sums)
 
     # negative charge first: high EN atoms
     if remaining < 0:
         for a in np.argsort(-chi):
             if remaining >= 0:
                 break
-            if int(ve[a] - q[a] - bo_sum[a]) < 0:
+            if nb[a] < 0:
                 continue
             q[a] -= 1
+            nb[a] += 1
             remaining += 1
 
     # positive charge: low EN atoms with an electron to remove
@@ -208,9 +186,10 @@ def _balance_charges(
         for a in np.argsort(chi):
             if remaining <= 0:
                 break
-            if int(ve[a] - q[a] - bo_sum[a]) < 1:
+            if nb[a] < 1:
                 continue
             q[a] += 1
+            nb[a] -= 1
             remaining -= 1
 
     # radical level: parity class first, then the level closest to a
@@ -219,30 +198,30 @@ def _balance_charges(
     slots = _slot_count(facts)
     rad_out = np.zeros(facts.n_atoms, dtype=np.int64)
     for a in range(facts.n_atoms):
-        nb = int(ve[a] - q[a] - bo_sum[a])
-        if nb < 0:
+        nb_a = int(nb[a])
+        if nb_a < 0:
             rad_out[a] = 0
             continue
-        eff = tables.typical_valences(int(ve[a]), int(facts.shells[a]))
+        eff = typical_valences(int(ve[a]), int(facts.shells[a]))
         best_r = None
         best_key = None
-        # rad <= 2: quartet readings (rad 3+) need an explicit
-        # multiplicity request, not silent seed selection
-        r = nb % 2
-        while r <= min(nb, slots[a], 2):
-            valence = int(bo_sum[a]) + r
+        # rad <= 2: higher per-atom radical levels are outside the
+        # current seed and repair space (see multiplicity support notes)
+        r = nb_a % 2
+        while r <= min(nb_a, slots[a], 2):
+            valence = int(bo_sums[a]) + r
             gap = min(abs(valence - v) for v in eff) if eff else 0
             key = (gap, r)
             if best_key is None or key < best_key:
                 best_key = key
                 best_r = r
             r += 2
-        rad_out[a] = best_r if best_r is not None else nb % 2
+        rad_out[a] = best_r if best_r is not None else nb_a % 2
     return q, rad_out
 
 
 # ---------------------------------------------------------------------------
-# Charge/radical readings of leftover electrons (no-charge mode)
+# Seed selection and beam repair
 # ---------------------------------------------------------------------------
 
 
@@ -250,17 +229,15 @@ def _atom_pressure(scorer: Scorer, state: PerceptionState) -> np.ndarray:
     """Per-atom valence pressure: distance to the nearest typical
     valence plus ledger violations (drives beam edge selection)."""
     bo = state.bond_orders
-    bo_sum = np.zeros(scorer.n, dtype=np.int64)
-    np.add.at(bo_sum, scorer.edge_u, bo)
-    np.add.at(bo_sum, scorer.edge_v, bo)
-    total = bo_sum + state.radicals
+    bo_sums = bo_sum(scorer.facts.edges, bo, scorer.n)
+    total = bo_sums + state.radicals
     pressure = np.zeros(scorer.n, dtype=float)
     for i in range(scorer.n):
-        eff = scorer._eff_valences(i, int(state.charges[i]))
-        if not eff:
-            continue
+        eff = effective_valences(
+            int(scorer.ve[i]), int(scorer.shells[i]), int(state.charges[i])
+        )
         pressure[i] = min(abs(int(total[i]) - v) for v in eff)
-    nb = scorer.ve - state.charges - bo_sum
+    nb = nonbonding(scorer.ve, state.charges, bo_sums)
     pressure += np.abs(state.radicals - nb)  # ledger parity/nonneg proxy
     return pressure
 
@@ -272,11 +249,9 @@ def _ladder_excess(scorer: Scorer, state: PerceptionState) -> int:
     form RDKit's aromatic perception accepts). Atoms forced to a high
     rung by their neighbours pay excess too, but their low-rung
     alternatives carry radicals/violations and lose on score first."""
-    bo_sum = np.zeros(scorer.n, dtype=np.int64)
-    np.add.at(bo_sum, scorer.edge_u, state.bond_orders)
-    np.add.at(bo_sum, scorer.edge_v, state.bond_orders)
-    v = bo_sum + state.radicals
-    lowest = np.array([t[0] if t else 0 for t in scorer.typical], dtype=np.int64)
+    bo_sums = bo_sum(scorer.facts.edges, state.bond_orders, scorer.n)
+    v = bo_sums + state.radicals
+    lowest = np.array([t[0] for t in scorer.typical], dtype=np.int64)
     return int(np.maximum(v - lowest, 0).sum())
 
 
@@ -298,13 +273,7 @@ def beam_refine(
     for _ in range(s.beam_max_iterations):
         improved = False
         pressure = _atom_pressure(scorer, current)
-        edge_pressure = (
-            np.maximum(pressure[scorer.edge_u], pressure[scorer.edge_v])
-            if scorer.e
-            else np.zeros(0)
-        )
-        if scorer.e == 0:
-            break
+        edge_pressure = np.maximum(pressure[scorer.edge_u], pressure[scorer.edge_v])
         hot = np.argsort(-edge_pressure)[: s.beam_edges_per_iteration]
 
         candidates: list[PerceptionState] = []
@@ -394,13 +363,11 @@ def _repair_ledger(scorer: Scorer, state: PerceptionState) -> None:
     """Reset per-atom radicals to the parity-legal level (0/1, or +2
     when that closes a valence gap within the cap)."""
     bo = state.bond_orders
-    bo_sum = np.zeros(scorer.n, dtype=np.int64)
-    np.add.at(bo_sum, scorer.edge_u, bo)
-    np.add.at(bo_sum, scorer.edge_v, bo)
-    nb = scorer.ve - state.charges - bo_sum
+    bo_sums = bo_sum(scorer.facts.edges, bo, scorer.n)
+    nb = nonbonding(scorer.ve, state.charges, bo_sums)
     rad = np.where(nb >= 0, np.mod(nb, 2), 0)
-    caps = np.asarray(tables.valence_cap(scorer.ve, scorer.shells, state.charges))
-    over = (bo_sum + rad) - caps
+    caps = np.asarray(valence_cap(scorer.ve, scorer.shells, state.charges))
+    over = (bo_sums + rad) - caps
     rad = np.where(over > 0, np.maximum(rad - over, 0), rad)
 
     for i in range(scorer.n):
@@ -408,12 +375,14 @@ def _repair_ledger(scorer: Scorer, state: PerceptionState) -> None:
             continue
         r = int(rad[i])
         if r + 2 <= 2 and nb[i] >= r + 2:
-            eff = scorer._eff_valences(i, int(state.charges[i]))
-            v_low = int(bo_sum[i]) + r
+            eff = effective_valences(
+                int(scorer.ve[i]), int(scorer.shells[i]), int(state.charges[i])
+            )
+            v_low = int(bo_sums[i]) + r
             v_high = v_low + 2
             gap_low = min(abs(v_low - a) for a in eff)
             gap_high = min(abs(v_high - a) for a in eff)
-            if (bo_sum[i] + r + 2 <= caps[i]) and gap_high < gap_low:
+            if (bo_sums[i] + r + 2 <= caps[i]) and gap_high < gap_low:
                 rad[i] = r + 2
     state.radicals = rad.astype(np.int64)
 
@@ -426,9 +395,17 @@ def _repair_ledger(scorer: Scorer, state: PerceptionState) -> None:
 def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> SearchResult:
     """Top-k seeded starts, scored; beam-repair the best if it still
     carries violations; return the overall best state."""
+    if facts.n_bonds == 0:
+        bo = np.zeros(0, dtype=np.int64)
+        q, rad = _balance_charges(facts, bo, facts.charge)
+        state = PerceptionState(bo, q, rad)
+        return SearchResult(state, scorer.score(state), from_beam=False)
+
     pair_weights = _bonded_pair_weights(facts)
     slots = _slot_count(facts)
-    matchings = enumerate_top_matchings(pair_weights, slots, cfg.search.topk_starts)
+    matchings = enumerate_top_matchings(
+        facts, pair_weights, slots, cfg.search.topk_starts
+    )
     if not matchings:
         matchings = [[]]  # all-single-bond seed
 
@@ -437,19 +414,14 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
     # (score, ladder-excess) lexicographic comparison everywhere a
     # state is preferred — the excess tie-break is an explicit policy
     # (same status as the ceil placement rule), not a score term
-    best: SearchResult | None = None
-    for st in starts:
+    best = SearchResult(starts[0], scorer.score(starts[0]), from_beam=False)
+    for st in starts[1:]:
         sc_val = scorer.score(st)
-        if best is None:
-            best = SearchResult(st, sc_val, from_beam=False)
-            continue
         if sc_val < best.score or (
             sc_val == best.score
             and _ladder_excess(scorer, st) < _ladder_excess(scorer, best.state)
         ):
             best = SearchResult(st, sc_val, from_beam=False)
-
-    assert best is not None
 
     atom_units, global_units = scorer._violation_units(best.state)
     if atom_units + global_units > 0:
@@ -462,10 +434,3 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
             best = SearchResult(repaired, rep_score, from_beam=True)
 
     return best
-
-
-def _bo_sum(scorer: Scorer, state: PerceptionState) -> np.ndarray:
-    bo_sum = np.zeros(scorer.n, dtype=np.int64)
-    np.add.at(bo_sum, scorer.edge_u, state.bond_orders)
-    np.add.at(bo_sum, scorer.edge_v, state.bond_orders)
-    return bo_sum
