@@ -29,8 +29,16 @@ from rdkit.Chem import AllChem, rdDetermineBonds
 from mol_conversion.perception import PerceptionError, perceive
 from mol_conversion.perception.config import ScoringConfig
 from mol_conversion.perception.scoring import Scorer
-from mol_conversion.perception.state import PerceptionState
-from mol_conversion.perception.tables import valence_cap, vdw_radius
+from mol_conversion.perception.search import enumerate_top_matchings
+from mol_conversion.perception.state import MoleculeFacts, PerceptionState
+from mol_conversion.perception.tables import vdw_radius
+from mol_conversion.perception.utils import (
+    bo_sum,
+    degrees,
+    effective_valences,
+    nonbonding,
+    valence_cap,
+)
 
 SHARED_TESTS = Path(
     "/home2/hdj/toolkits/mol-utils/mol-utils-shared-tests/rdkit-xyz-problems/xyz"
@@ -43,6 +51,23 @@ def _mol_from_xyz(xyz: str, connectivity: bool = True):
     if connectivity:
         rdDetermineBonds.DetermineConnectivity(mol)
     return mol
+
+
+def _edge_facts(edges: np.ndarray) -> MoleculeFacts:
+    """Minimal normalized facts for search-helper tests."""
+    n = int(edges.max()) + 1 if len(edges) else 0
+    return MoleculeFacts(
+        n_atoms=n,
+        atomic_numbers=np.full(n, 6, dtype=np.int64),
+        edges=edges,
+        distances=np.ones(len(edges)),
+        vdw_sums=np.full(len(edges), 2.0),
+        valence_electrons=np.full(n, 4, dtype=np.int64),
+        shells=np.full(n, 8, dtype=np.int64),
+        electronegativity=np.full(n, 2.55),
+        charge=0,
+        multiplicity=1,
+    )
 
 
 def _bond_orders(mol) -> list[int]:
@@ -344,6 +369,7 @@ class TestScoringInternals:
         facts = _facts_from_mol(mol, 0, 1)
         assert facts.charge == 0
         assert facts.multiplicity == 1
+        assert np.isfinite(facts.electronegativity).all()
 
         scorer = Scorer(facts, ScoringConfig())
         state = PerceptionState(
@@ -436,6 +462,83 @@ class TestLinearSkeletons:
         assert Chem.MolToSmiles(
             Chem.RemoveHs(Chem.MolFromSmiles(got))
         ) == Chem.MolToSmiles(ref)
+
+
+class TestSearchInternals:
+    def test_atom_degrees_and_bond_sum_include_both_endpoints(self):
+        edges = np.array([[0, 2], [1, 2]], dtype=np.int64)
+        bo = np.array([2, 3], dtype=np.int64)
+        assert degrees(edges, 4).tolist() == [1, 1, 2, 0]
+        assert bo_sum(edges, bo, 4).tolist() == [2, 3, 5, 0]
+        empty = np.zeros((0, 2), dtype=np.int64)
+        assert degrees(empty, 2).tolist() == [0, 0]
+        assert bo_sum(empty, np.zeros(0, dtype=np.int64), 2).tolist() == [0, 0]
+
+    def test_nonbonding_electrons_and_effective_valences(self):
+        ve = np.array([6, 5, 4], dtype=np.int64)
+        q = np.array([1, 1, -1], dtype=np.int64)
+        bond_sums = np.array([2, 4, 3], dtype=np.int64)
+        assert nonbonding(ve, q, bond_sums).tolist() == [3, 0, 2]
+        assert effective_valences(6, 8, 1) == (2, 3)
+        assert effective_valences(5, 8, 1) == (3, 4)
+        assert effective_valences(4, 8, -1) == (3,)
+
+    def test_matching_preserves_duplicate_pairs_and_characterizes_frontier(self):
+        edges = np.array([[0, 1], [1, 2], [2, 3], [3, 0]], dtype=np.int64)
+        facts = _edge_facts(edges)
+        weights = np.array([0.6, 0.5, 0.4, 0.3])
+        slots = np.full(4, 2, dtype=np.int64)
+        matchings = enumerate_top_matchings(facts, weights, slots, k=8)
+        assert matchings == [
+            [0, 0, 2, 2],
+            [0, 0, 2],
+            [0, 2, 2],
+            [0, 0],
+            [0, 2],
+            [2, 2],
+            [0],
+            [2],
+        ]
+        # Current policy: the empty matching is added by search(), not the
+        # enumerator; characterization only, not an endorsement of top-k.
+        assert [] not in matchings
+
+    def test_matching_without_pi_slots_is_empty(self):
+        facts = _edge_facts(np.array([[0, 1]], dtype=np.int64))
+        assert (
+            enumerate_top_matchings(
+                facts, np.array([0.5]), np.zeros(2, dtype=np.int64), k=8
+            )
+            == []
+        )
+
+
+class TestIsolatedAtoms:
+    """The no-bond path preserves the existing radical-level policy."""
+
+    def test_neutral_oxygen_fast_path(self, monkeypatch):
+        import importlib
+
+        search_module = importlib.import_module("mol_conversion.perception.search")
+
+        def no_beam(*args):
+            raise AssertionError("isolated atoms must not enter beam refinement")
+
+        monkeypatch.setattr(search_module, "beam_refine", no_beam)
+        out = perceive(Chem.MolFromXYZBlock("1\n\nO 0 0 0\n"), charge=0)
+        assert out.GetNumBonds() == 0
+        assert out.GetAtomWithIdx(0).GetFormalCharge() == 0
+        assert out.GetAtomWithIdx(0).GetNumRadicalElectrons() == 2
+
+    def test_isolated_nitrogen_quartet_is_currently_unreachable(self):
+        # _balance_charges currently allows at most two radicals per atom;
+        # this test pins the documented limitation rather than quartet support.
+        with pytest.raises(PerceptionError, match="multiplicity=4"):
+            perceive(
+                Chem.MolFromXYZBlock("1\n\nN 0 0 0\n"),
+                charge=0,
+                multiplicity=4,
+            )
 
 
 class TestDissectedCaseGeometry:

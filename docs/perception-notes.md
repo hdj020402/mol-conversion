@@ -10,6 +10,7 @@ src/mol_conversion/perception/
 ├── config.py     # ScoringConfig/SearchConfig/PerceptionConfig 配置对象
 ├── state.py      # MoleculeFacts (预编译事实) + PerceptionState (bo/q/rad)
 ├── scoring.py    # Scorer: 向量化打分 + 三道合法性关 + 价态误差
+├── utils.py      # 骨架数组聚合、电子账与价态派生规则
 ├── search.py     # top-k 最大匹配播种 + beam 精修 (含电荷对移动)
 └── tables.py     # RDKit PeriodicTable 封装 + Pauling 电负性表 (PubChem)
 ```
@@ -49,7 +50,7 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 
 ## 6. 搜索空间
 
-- 播种: `_slot_count` (need + spare, 第一/二周期 pi-cap 约束) → 仅两端皆有槽位的键入候选 → 最大基数贪心 + drop-one 扰动 top-k 枚举 (k=8)。低基数匹配不播 (曾引入导致离解式读法入种子空间, 已撤)。
+- 播种: `_slot_count` 的电子账/壳层余量双上界 → 仅两端皆有槽位且 closeness > 0 的键入候选 → 最大基数贪心 + drop-one 扰动 top-k 枚举 (k=8)。空匹配只由 `search()` 在没有任何非空匹配时补作全单键种子，不通过 drop-one 一路播到全单键自由基读法。
 - charge/multiplicity 语义 (2026-11-28 定案): `charge=None` 是 `charge=0` 的别名——搜索从不发明净电荷, "自由电子账"与"中性约束"在本实现中行为重合 (内盐读法在两者下都可达且按打分裁决); no-charge 的独立 radical 路径 (奇偶最小值, 曾导致氮宾在两模式下输出不同) 已删除, 两条输入统一走 `_balance_charges` 的选档机制。`multiplicity=None` 同样归一为 1 并执行奇偶预检; 奇数电子体系须显式给出与电子数奇偶相容的 multiplicity。perceive 的 API 保留 None 参数以兼容调用方, 在入口处统一归一化; `MoleculeFacts`、Scorer 和搜索内部只接受归一化后的 int。
 - beam (仅当最优种子含违约时启动): 单边 ±1、电子守恒交换 (降违规键 + 升缺口键, spec §4.2.1 A/B 类)、电荷对移动 (相邻原子 +1/−1, ozone 式 onium 修复; charge-mismatch_05 目标解的唯一入口)。修复时 rad 层级取价差最小且 ≤2。
 - 合法性三道关 (scoring `_violation_units`): 价态上限 (第一/二周期公式, 含 rad 占额度) / 原子电子账奇偶 / 非负; 外加总电荷与 multiplicity 下界两道全局关。
@@ -62,7 +63,8 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 
 - 典型价阶梯 `typical_valences(ve, shell)` (v0 = clip(8−ve), 步长 2, 到 cap) 替代 RDKit `GetValenceList` 作为 rad 选档与 valence_error 的参考线: 后者 Cl/Br 残缺 (只记 1) 且内部不一致 (I 记 1,3,5)。阶梯推导的 Cl [1,3,5,7] 使 HClO..HClO₄ 全系列合法。
 - 槽位 = min(ve − deg, shell − ve + 1 − deg): 电子账与壳层余量 (含 +1 的 onium 捐赠容差) 双上界; base/spare 概念已删。
-- rad 档位 = 奇偶类内按到典型价的 gap 选, 平局取低档, 上限 rad ≤ 2 (四重态须 multiplicity 显式请求) 且受槽位约束; 空匹配不作种子 (防离解式读法回归)。
+- 无边快路径: `search()` 在 `n_bonds == 0` 时直接用 `_balance_charges` 构造并评分一个状态，不进入匹配枚举或 beam；总电荷和 multiplicity 仍由 `perceive()` 独立终检。该路径只整理控制流，不扩大自由基搜索空间。
+- rad 档位 = 奇偶类内按到典型价的 gap 选, 平局取低档, 单原子选档上限 rad ≤ 2 且受槽位约束; 空匹配仅在没有非空匹配时作为全单键回退。**multiplicity 支持边界**: multiplicity 仍是 `rad.sum() >= mult - 1` 的总电子数下界, 不是单原子上限; 两个原子各 2 rad 可满足更高多重度的下界。反过来, 当前种子和 beam 均不构造单原子 rad ≥ 3 的状态, 因此孤立 N quartet (需 3 rad) 等输入会抛出 `PerceptionError`; 不能笼统理解为所有 `multiplicity > 3` 均不支持。
 - 阶梯公式的 ve>8 退化: 仅 Co/Ni/Cu、Rh/Pd/Ag、Tb..Lu (65-71)、Ir/Pt/Au、Am..Lr (97-103) 这些元素的 RDKit ve 超过 8, 阶梯被 clip 到 0 起步, 无化学含义 (d 区后段与镧系/锕系的 s+d 计数); 其余元素阶梯均有正常起点。Sn/Pb (14 族重元素) 惰性对 2 价档不在阶梯内, 吃软罚。均为金属/边界元素, 记录不修。
 - 硝酸等含 OH 的两性酸倾向中性自由基读法; 臭氧同理 (实测: radical_weight 需 ≥25 才翻向 [O-][O+]=O, 且 25 时 25 文件回归 0 diff、氮宾/cm05 不变)——电荷-vs-自由基权重比是校准阶段的核心旋钮。
 - 序列化边界: 中性超价 Cl (O=Cl(=O)(=O)O) 能通过 SanitizeMol, 但其 CLEANUP 子步骤会把键级改写为单键并折成 [O-][Cl+3] 形式; 单独跑价态检查 (SANITIZE_PROPERTIES) 则直接拒绝。去 H 输出标准 SMILES 须用 Chem.RemoveHs(out, sanitize=False)。
