@@ -61,8 +61,8 @@ def perceive(
 
     Raises:
         PerceptionError: on parity conflicts between the charge /
-            multiplicity inputs and the electron count, or on
-            topology-unreachable multiplicity constraints.
+            multiplicity inputs and the electron count, or when the
+            configured search space contains no legal assignment.
     """
     cfg = config if config is not None else PerceptionConfig()
     charge = 0 if charge is None else charge
@@ -72,10 +72,13 @@ def perceive(
     _check_multiplicity(facts, multiplicity)
 
     scorer = Scorer(facts, cfg.scoring)
-    result = search(facts, cfg, scorer)
+    try:
+        result = search(facts, cfg, scorer)
+    except ValueError as exc:
+        raise PerceptionError(str(exc)) from exc
 
-    # Check the two global constraints independently. Atom-level valence
-    # breaches stay scored so a least-bad state can be returned.
+    # search() returns only complete legal states. Keep these checks as
+    # defensive assertions of the global constraints at the public boundary.
     if int(result.state.charges.sum()) != facts.charge:
         raise PerceptionError(
             f"perception could not satisfy the requested total "

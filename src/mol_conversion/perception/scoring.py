@@ -18,8 +18,8 @@ valence_error                  6     cubic distance to the nearest
 radical                       20     ceil(rad/2) per atom
 =========================  ========  =====================================
 
-Legality gates (scored as violation units, never exceptions — the
-least-bad state is always returnable):
+Legality gates (scored as violation units; search returns only states
+that satisfy all of them):
 (1) valence cap ``bond_order_sum + rad <= cap`` (periods 1-2);
 (2) atom electron-ledger parity ``rad ≡ VE - q - BO (mod 2)``;
 (3) ledger non-negativity ``VE - q - BO >= rad``;

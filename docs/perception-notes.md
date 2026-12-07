@@ -11,7 +11,8 @@ src/mol_conversion/perception/
 ├── state.py      # MoleculeFacts (预编译事实) + PerceptionState (bo/q/rad)
 ├── scoring.py    # Scorer: 向量化打分 + 三道合法性关 + 价态误差
 ├── utils.py      # 骨架数组聚合、电子账与价态派生规则
-├── search.py     # top-k 最大匹配播种 + beam 精修 (含电荷对移动)
+├── electrons.py  # 固定 BO 的电荷/自由基联合 DP 补全
+├── search.py     # π 匹配提议 + 全局 Lewis 状态比较 + 局部重排
 └── tables.py     # RDKit PeriodicTable 封装 + Pauling 电负性表 (PubChem)
 ```
 
@@ -26,7 +27,7 @@ perception 全链路没有 metal/非金属分支 (曾移植 xyzgraph 的 metal_a
 spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理由:
 
 - **conjugation (144)**: spec §2.5 已定案不移植 (芳香性全权归 RDKit)。
-- **geometry (10, π×stretch)**: ref 阶梯 (.45/.39/.35) 由 C-C 标准键长导出, 对 S/重元素带偏 (S-S 单键实测比值 0.57 vs 阶梯 0.45); 无界奖励; 全量实验 geometry_weight=0 时 25 文件 0 diff——该三项判决后整链删除 (含 config 参考位与 facts 的几何字段链中 score 侧消费; distances/vdw_sums 保留, 播种 closeness 权重仍消费)。键级歧义的兜底顺序: top-k 其余 k-1 个候选 + beam + 三道硬约束 (valence/charge/multiplicity)。
+- **geometry (10, π×stretch)**: ref 阶梯 (.45/.39/.35) 由 C-C 标准键长导出, 对 S/重元素带偏 (S-S 单键实测比值 0.57 vs 阶梯 0.45); 无界奖励; 全量实验 geometry_weight=0 时 25 文件 0 diff——该三项判决后整链删除 (含 config 参考位与 facts 的几何字段链中 score 侧消费; distances/vdw_sums 保留, 播种 closeness 权重仍消费)。键级歧义由 top-k BO 候选、联合电子补全和三道硬约束处理。
 - **charge_error (10, 总电荷漂移)**: 与 violation 的总电荷 gate 读同一个数 (gate 平方放大, 此项线性), 数学上不改变任何排序, 纯死项。
 - **protonation (N/O/S 奖励 -1.5)**: 未开火的移植项 (25 文件回归中贡献恒 0); 其化学辩护 (防止质子化形态被拆成自由基) 实际由 cap+电荷 gate 硬约束提供。恢复口子: 若校准发现质子化形态被系统性误判, 重新设计时建议做成元素无关的 "q>0 且有 H 邻居" 奖励。
 
@@ -44,15 +45,17 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 
 1. **radical 罚的摆位策略 `Σ ceil(rad_atom/2)`**: spec §2.2 说 "rad 罚只数单电子总数不分空间分布"。实测定性 (定案): 氮宾目标态 (C–N 单键+N rad2) 与劈裂态 (C=N+N/O 各 rad1) 对打分器**逐特征全同**——键数、电荷、rad 总数、到典型价的 gap 全部相等, 唯一差异是 2 个单电子的摆位; 几何证据 (C–N 1.299 Å 更近 C=N 双键标准长) 甚至偏向劈裂态, 即 xyz 内不存在任何能裁决此对的信号。ceil 因此是显式的摆位策略 (选"集中"), 非物理推导, 也不是自旋裁决 (同键同电荷同 rad 的自旋组态对得分恒等); 与测试集类别标签一致, 拍板保留。
 2. **valence_error 立方 + 电荷感知参考价**: spec 移植 xyzgraph 的线性 gap×5。实测 charge-mismatch_05: 目标解 [C]=[O+][O-] (电荷 ~41 分) 稳定败给 "全部单键 + 自由基劈裂" 的离解式读法 (rad 罚 4 分)。改 gap³ × 6 且参考价表并入解析 cap (O⁺ 三键 = 氧鎓合法价, O⁻ 一键): gap 1 (芳环 S、onium) 罚 6, gap ≥ 2 (离解式读法标志) 罚 48+。根因: spec 权重体系继承自 xyzgraph, 而其搜索空间不含"降 π + 劈自由基"类状态, 无需防离解式读法; 我们把 radical 提为一等公民后需要配套守门罚项。
-3. **charge/multiplicity 的违约 raise**: 实现有 multiplicity 奇偶预检与终检。总电荷未精确达成 → PerceptionError (描述的是另一种离子); mult−1 个单电子无处安放 → PerceptionError; 价态上限违约保持软约束 (n-5bond 类无八隅合法解, 最不坏解返回, 与公用测试集路线 C 哲学一致)。reader 侧"阳离子几何 + total_charge=0"若电子数与默认 multiplicity=1 奇偶冲突, 也在预检直接抛出 PerceptionError, 不生成中性单重态的最不坏解。
+3. **charge/multiplicity 的违约 raise**: 实现有 multiplicity 奇偶预检与终检。总电荷未精确达成 → PerceptionError (描述的是另一种离子); mult−1 个单电子无处安放 → PerceptionError。自 2026-12 的合法输出契约起，任何原子级 violation 也不再作为“最不坏结构”返回；当前配置空间内找不到完整合法 `(BO,q,rad)` 时直接抛出 `PerceptionError`，调用方可另行选择 RDKit 等后端。reader 侧"阳离子几何 + total_charge=0"若电子数与默认 multiplicity=1 奇偶冲突, 也在预检直接抛出 PerceptionError。
 
-另有两处张力取舍: 几何项参考位按键级分档 (单 .45/双 .39/叁 .35, 标准键长实测), 替代 spec 转述的单一 0.40; H/He 价态上限用 duet 公式 min(VE−q, 2−VE+q) (H⁻ 成键被排除——键合氢化物是配位语义, 属金属/配位范畴, 见 §2), 由此产生的行为变化: 乙基铵几何强行中性化时, 旧版输出 [NH3+][H-·] (平值 cap 2 放水出的"合法"读法), 现版返回带奇偶违约的中性最不坏解 (已穷证该输入在固定骨架下无零违约读法)。
+另有两处张力取舍: 几何项参考位按键级分档 (单 .45/双 .39/叁 .35, 标准键长实测), 替代 spec 转述的单一 0.40; H/He 价态上限用 duet 公式 min(VE−q, 2−VE+q) (H⁻ 成键被排除——键合氢化物是配位语义, 属金属/配位范畴, 见 §2)。旧版曾返回带奇偶违约的近似状态；现版对此类固定骨架无合法读法的输入明确抛出 `PerceptionError`，不再输出带 violation 的分子。
 
 ## 6. 搜索空间
 
-- 播种: `_slot_count` 的电子账/壳层余量双上界 → 仅两端皆有槽位且 closeness > 0 的键入候选 → 最大基数贪心 + drop-one 扰动 top-k 枚举 (k=8)。空匹配只由 `search()` 在没有任何非空匹配时补作全单键种子，不通过 drop-one 一路播到全单键自由基读法。
-- charge/multiplicity 语义 (2026-11-28 定案): `charge=None` 是 `charge=0` 的别名——搜索从不发明净电荷, "自由电子账"与"中性约束"在本实现中行为重合 (内盐读法在两者下都可达且按打分裁决); no-charge 的独立 radical 路径 (奇偶最小值, 曾导致氮宾在两模式下输出不同) 已删除, 两条输入统一走 `_balance_charges` 的选档机制。`multiplicity=None` 同样归一为 1 并执行奇偶预检; 奇数电子体系须显式给出与电子数奇偶相容的 multiplicity。perceive 的 API 保留 None 参数以兼容调用方, 在入口处统一归一化; `MoleculeFacts`、Scorer 和搜索内部只接受归一化后的 int。
-- beam (仅当最优种子含违约时启动): 单边 ±1、电子守恒交换 (降违规键 + 升缺口键, spec §4.2.1 A/B 类)、电荷对移动 (相邻原子 +1/−1, ozone 式 onium 修复; charge-mismatch_05 目标解的唯一入口)。修复时 rad 层级取价差最小且 ≤2。
+- BO 枚举: `_slot_count` 只负责几何 BO 提议，电子账/壳层余量双上界 → 仅两端皆有槽位且 closeness > 0 的键入候选 → 最大权重贪心 + drop-one 扰动。`topk_starts=k` 返回最多 k 个权重优先结果，并额外保留空匹配作为全单键候选；`topk_starts=None` 去掉结果数和 `len(cand)` 限制，穷尽 slots 定义的匹配空间。`discovered` 在入队时去重，避免同一匹配沿多条路径重复进入 frontier。
+- **联合电子补全 (2026-12 重构)**: 固定 BO 后，`electrons.py` 对每原子枚举 cap 与电子账允许的 `(q,rad)`，再用逐原子 DP 同时满足总电荷和 multiplicity 下界。`cap` 只排除不可能，不直接决定电荷；是否闭壳由 `nb` 奇偶和全局 multiplicity 决定。`q=0`、净电荷、非相邻电荷分离、N⁺=O/O⁺/C⁻ 等局部读法都在同一候选空间内，Scorer 最终裁决。中性内盐在普通电子补全中直接生成。
+- 小型局部选项积 `<= electron_exact_limit` 时 DP 按 `(累计电荷, 截断自由基和)` 合并前缀，保留完整候选空间；更大空间按 `electron_width` 截断，是明确的启发式近似，不宣称全局最优。非局部极性键折叠只依赖完整电荷向量，在同一电荷向量内部不会逆转局部排序。
+- **无局部重排 / 无非法 fallback**: BO 枚举和 DP 已覆盖旧局部重排的合法状态生成职责，因此旧单边/π 交换、`_charge_moves`、`_repair_ledger`、`_balance_charges` 均已移除。每个 BO 的最佳合法状态直接按 `(score, ladder-excess)` 比较；若没有合法状态，直接抛出 `PerceptionError`，不返回带 atom violation 的结构。有限 top-k 或 DP 截断仍意味着大分子是启发式搜索；`topk_starts=None` 仅在 BO 层面提供完整匹配枚举。
+- charge/multiplicity 语义 (2026-11-28 定案): `charge=None` 是 `charge=0` 的别名——搜索从不发明净电荷, "自由电子账"与"中性约束"在本实现中行为重合 (内盐读法在两者下都可达且按打分裁决); no-charge 的独立 radical 路径 (奇偶最小值, 曾导致氮宾在两模式下输出不同) 已删除, 两条输入统一走联合电子补全。`multiplicity=None` 同样归一为 1 并执行奇偶预检; 奇数电子体系须显式给出与电子数奇偶相容的 multiplicity。perceive 的 API 保留 None 参数以兼容调用方, 在入口处统一归一化; `MoleculeFacts`、Scorer 和搜索内部只接受归一化后的 int。
 - 合法性三道关 (scoring `_violation_units`): 价态上限 (第一/二周期公式, 含 rad 占额度) / 原子电子账奇偶 / 非负; 外加总电荷与 multiplicity 下界两道全局关。
 
 ## 7. 校准结论 (scripts/calibrate_perception.py)
@@ -63,8 +66,8 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 
 - 典型价阶梯 `typical_valences(ve, shell)` (v0 = clip(8−ve), 步长 2, 到 cap) 替代 RDKit `GetValenceList` 作为 rad 选档与 valence_error 的参考线: 后者 Cl/Br 残缺 (只记 1) 且内部不一致 (I 记 1,3,5)。阶梯推导的 Cl [1,3,5,7] 使 HClO..HClO₄ 全系列合法。
 - 槽位 = min(ve − deg, shell − ve + 1 − deg): 电子账与壳层余量 (含 +1 的 onium 捐赠容差) 双上界; base/spare 概念已删。
-- 无边快路径: `search()` 在 `n_bonds == 0` 时直接用 `_balance_charges` 构造并评分一个状态，不进入匹配枚举或 beam；总电荷和 multiplicity 仍由 `perceive()` 独立终检。该路径只整理控制流，不扩大自由基搜索空间。
-- rad 档位 = 奇偶类内按到典型价的 gap 选, 平局取低档, 单原子选档上限 rad ≤ 2 且受槽位约束; 空匹配仅在没有非空匹配时作为全单键回退。**multiplicity 支持边界**: multiplicity 仍是 `rad.sum() >= mult - 1` 的总电子数下界, 不是单原子上限; 两个原子各 2 rad 可满足更高多重度的下界。反过来, 当前种子和 beam 均不构造单原子 rad ≥ 3 的状态, 因此孤立 N quartet (需 3 rad) 等输入会抛出 `PerceptionError`; 不能笼统理解为所有 `multiplicity > 3` 均不支持。
+- 无边路径: `search()` 的联合电子补全自然处理空 BO；总电荷和 multiplicity 仍由 `perceive()` 独立终检。该路径不扩大自由基搜索空间。
+- rad 档位 = 当前 BO/q 下按电子账奇偶生成, 单原子选档上限 rad ≤ 2 且受 charge-aware cap 约束, 不再受全单键 π 槽位限制。**multiplicity 支持边界**: multiplicity 仍是 `rad.sum() >= mult - 1` 的总电子数下界, 不是单原子上限; 两个原子各 2 rad 可满足更高多重度的下界。反过来, 当前电子补全和局部重排均不构造单原子 rad ≥ 3 的状态, 因此孤立 N quartet (需 3 rad) 等输入会抛出 `PerceptionError`; 不能笼统理解为所有 `multiplicity > 3` 均不支持。
 - 阶梯公式的 ve>8 退化: 仅 Co/Ni/Cu、Rh/Pd/Ag、Tb..Lu (65-71)、Ir/Pt/Au、Am..Lr (97-103) 这些元素的 RDKit ve 超过 8, 阶梯被 clip 到 0 起步, 无化学含义 (d 区后段与镧系/锕系的 s+d 计数); 其余元素阶梯均有正常起点。Sn/Pb (14 族重元素) 惰性对 2 价档不在阶梯内, 吃软罚。均为金属/边界元素, 记录不修。
 - 硝酸等含 OH 的两性酸倾向中性自由基读法; 臭氧同理 (实测: radical_weight 需 ≥25 才翻向 [O-][O+]=O, 且 25 时 25 文件回归 0 diff、氮宾/cm05 不变)——电荷-vs-自由基权重比是校准阶段的核心旋钮。
 - 序列化边界: 中性超价 Cl (O=Cl(=O)(=O)O) 能通过 SanitizeMol, 但其 CLEANUP 子步骤会把键级改写为单键并折成 [O-][Cl+3] 形式; 单独跑价态检查 (SANITIZE_PROPERTIES) 则直接拒绝。去 H 输出标准 SMILES 须用 Chem.RemoveHs(out, sanitize=False)。
@@ -72,5 +75,5 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 
 - 拉伸真实键 (过渡态/IRC): DetermineConnectivity 拒键 (spec §2.1 残余边界)。
 - 3+ 周期的 cap 语义: shell=18 统一公式后, 右支 (18−VE+q) 对现实电荷不 binding, cap 退化为电子账上界 (与 Gate 3 重合); 这些元素的真实价态精度仍由 valence_error + sanitize 验收档提供。高氯酸 (Cl 7 键) / 硫酸 (S 6 键) 落在电子账上界, 与真实超价态一致。
-- 乙基铵类"矛盾电荷输入"返回带违约的最不坏解 (见 §3 末段), 是否升级为报错待定。
+- 乙基铵类"矛盾电荷输入"在固定骨架下可能不存在合法读法，现版直接抛出 `PerceptionError`，不再返回带 violation 的最不坏解。
 - RDKit 默认芳香模型与严格 4n+2 在 porphyrin 类大环有分歧: 按"固定 RDKit 口径"接受 (spec §2.5)。

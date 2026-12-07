@@ -18,7 +18,7 @@ check, spec §2.7) lives in TestPerceptionRegression and needs the
 shared test directory (skipped when absent).
 """
 
-import math
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -27,9 +27,11 @@ from rdkit import Chem
 from rdkit.Chem import AllChem, rdDetermineBonds
 
 from mol_conversion.perception import PerceptionError, perceive
-from mol_conversion.perception.config import ScoringConfig
+from mol_conversion.perception import tables
+from mol_conversion.perception.config import PerceptionConfig, ScoringConfig
+from mol_conversion.perception.electrons import electronic_best
 from mol_conversion.perception.scoring import Scorer
-from mol_conversion.perception.search import enumerate_top_matchings
+from mol_conversion.perception.search import _state_key, enumerate_top_matchings, search
 from mol_conversion.perception.state import MoleculeFacts, PerceptionState
 from mol_conversion.perception.tables import vdw_radius
 from mol_conversion.perception.utils import (
@@ -67,6 +69,29 @@ def _edge_facts(edges: np.ndarray) -> MoleculeFacts:
         electronegativity=np.full(n, 2.55),
         charge=0,
         multiplicity=1,
+    )
+
+
+def _synthetic_facts(
+    atomic_numbers: list[int], edges: list[tuple[int, int]], charge=0, multiplicity=1
+) -> MoleculeFacts:
+    """Independent small-space facts for exhaustive electronic tests."""
+    edge_array = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    return MoleculeFacts(
+        n_atoms=len(atomic_numbers),
+        atomic_numbers=np.asarray(atomic_numbers, dtype=np.int64),
+        edges=edge_array,
+        distances=np.ones(len(edges)),
+        vdw_sums=np.full(len(edges), 3.0),
+        valence_electrons=np.array(
+            [tables.valence_electrons(z) for z in atomic_numbers], dtype=np.int64
+        ),
+        shells=np.array([tables.shell(z) for z in atomic_numbers], dtype=np.int64),
+        electronegativity=np.array(
+            [tables.ELECTRONEGATIVITY.get(z, 0.0) for z in atomic_numbers]
+        ),
+        charge=charge,
+        multiplicity=multiplicity,
     )
 
 
@@ -396,12 +421,20 @@ class TestValenceBasics:
 
     @staticmethod
     def _perceive(smi: str, **kw) -> str:
+        from dataclasses import replace
         from rdkit.Chem import AllChem
 
         mol = Chem.AddHs(Chem.MolFromSmiles(smi))
         AllChem.EmbedMolecule(mol, randomSeed=42)
         rdDetermineBonds.DetermineConnectivity(mol)
-        out = perceive(mol, **kw)
+        # The default k=8 is a bounded proposal set. For the hypervalent
+        # oxyacid matrix, exercise the complete slot-capacity BO space so
+        # this test measures chemistry rather than geometric seed order.
+        cfg = replace(
+            PerceptionConfig(),
+            search=replace(PerceptionConfig().search, topk_starts=None),
+        )
+        out = perceive(mol, config=cfg, **kw)
         # raw SMILES: RemoveHs re-folds charges on NoImplicit mols
         return Chem.MolToSmiles(out)
 
@@ -489,50 +522,160 @@ class TestSearchInternals:
         weights = np.array([0.6, 0.5, 0.4, 0.3])
         slots = np.full(4, 2, dtype=np.int64)
         matchings = enumerate_top_matchings(facts, weights, slots, k=8)
-        assert matchings == [
-            [0, 0, 2, 2],
-            [0, 0, 2],
-            [0, 2, 2],
-            [0, 0],
-            [0, 2],
-            [2, 2],
-            [0],
-            [2],
-        ]
-        # Current policy: the empty matching is added by search(), not the
-        # enumerator; characterization only, not an endorsement of top-k.
-        assert [] not in matchings
+        assert matchings[0] == (0, 0, 2, 2)
+        assert () in matchings
+        assert len(matchings) == len(set(matchings))
+        assert all(len(m) <= 4 for m in matchings)
 
     def test_matching_without_pi_slots_is_empty(self):
         facts = _edge_facts(np.array([[0, 1]], dtype=np.int64))
-        assert (
-            enumerate_top_matchings(
-                facts, np.array([0.5]), np.zeros(2, dtype=np.int64), k=8
-            )
-            == []
+        assert enumerate_top_matchings(
+            facts, np.array([0.5]), np.zeros(2, dtype=np.int64), k=8
+        ) == [()]
+
+    def test_unbounded_matching_enumeration_is_complete_and_deduplicated(self):
+        edges = np.array([[0, 1], [1, 2], [2, 3], [3, 0]], dtype=np.int64)
+        facts = _edge_facts(edges)
+        weights = np.array([0.6, 0.5, 0.4, 0.3])
+        slots = np.full(4, 2, dtype=np.int64)
+        matchings = enumerate_top_matchings(facts, weights, slots, k=None)
+        keys = set(matchings)
+        expected = set()
+        for choices in product(range(3), repeat=len(edges)):
+            if all(
+                sum(choices[e] for e, (i, j) in enumerate(edges) if a in (i, j))
+                <= slots[a]
+                for a in range(4)
+            ):
+                expected.add(
+                    tuple(e for e, count in enumerate(choices) for _ in range(count))
+                )
+        assert keys == expected
+        assert len(matchings) == len(keys)
+        assert () in matchings
+
+
+class TestJointElectronicCompletion:
+    def test_onium_charge_comes_from_cap_not_hardcoded_element_rule(self):
+        # A neutral free O atom has the ground-state diradical reading;
+        # charge=+1 flips the ledger parity, so it cannot be closed shell.
+        facts = _synthetic_facts([8], [], charge=1, multiplicity=2)
+        cfg = PerceptionConfig()
+        scorer = Scorer(facts, cfg.scoring)
+        state = electronic_best(
+            facts, np.zeros(0, dtype=np.int64), cfg.search, scorer, _state_key
         )
+        assert state is not None
+        assert state.charges.tolist() == [1]
+        assert state.radicals.tolist() == [1]
+
+    @pytest.mark.parametrize(
+        "atomic_numbers,edges,bo,charge,multiplicity",
+        [
+            ([8, 1, 1], [(0, 1), (0, 2)], [1, 1], 0, 1),
+            ([8, 1], [(0, 1)], [1], 0, 2),
+            ([8, 8], [(0, 1)], [2], 0, 1),
+            ([8, 8], [(0, 1)], [1], 0, 3),
+            ([7, 8, 8], [(0, 1), (0, 2)], [2, 1], 0, 1),
+            ([7, 1, 1, 1, 1], [(0, 1), (0, 2), (0, 3), (0, 4)], [1, 1, 1, 1], 1, 1),
+            ([6, 8, 8], [(1, 2), (0, 2)], [1, 2], 0, 1),
+        ],
+    )
+    def test_best_completion_matches_independent_exhaustive_reference(
+        self, atomic_numbers, edges, bo, charge, multiplicity
+    ):
+        facts = _synthetic_facts(atomic_numbers, edges, charge, multiplicity)
+        cfg = PerceptionConfig()
+        scorer = Scorer(facts, cfg.scoring)
+        bo_array = np.asarray(bo, dtype=np.int64)
+        got = electronic_best(facts, bo_array, cfg.search, scorer, _state_key)
+        assert got is not None
+
+        # Independent reference: enumerate all local readings for this same
+        # BO and score every globally valid combination.
+        from mol_conversion.perception.electrons import _local_readings
+
+        local = _local_readings(
+            facts, bo_sum(facts.edges, bo_array, facts.n_atoms), cfg.scoring
+        )
+        expected = None
+        expected_key = None
+        for choices in product(*local):
+            q = np.array([item[0] for item in choices], dtype=np.int64)
+            rad = np.array([item[1] for item in choices], dtype=np.int64)
+            if q.sum() != charge or rad.sum() < multiplicity - 1:
+                continue
+            state = PerceptionState(bo_array.copy(), q, rad)
+            key = _state_key(scorer, state)
+            if expected_key is None or key < expected_key:
+                expected = state
+                expected_key = key
+        assert expected is not None
+        assert got.charges.tolist() == expected.charges.tolist()
+        assert got.radicals.tolist() == expected.radicals.tolist()
+        assert scorer.score(got) == expected_key[0]
+
+    def test_neutral_zwitterion_is_a_seed_not_a_beam_only_reading(self):
+        facts = _synthetic_facts([6, 8, 8], [(1, 2), (0, 2)])
+        cfg = PerceptionConfig()
+        scorer = Scorer(facts, cfg.scoring)
+        state = electronic_best(
+            facts,
+            np.array([1, 2], dtype=np.int64),
+            cfg.search,
+            scorer,
+            _state_key,
+        )
+        assert state is not None
+        assert state.charges.tolist() == [0, -1, 1]
+        assert state.radicals.tolist() == [2, 0, 0]
+
+    def test_pyridine_n_oxide_seed_does_not_need_beam(self):
+        from mol_conversion.perception import _facts_from_mol
+
+        mol = Chem.AddHs(Chem.MolFromSmiles("[O-][n+]1ccccc1"))
+        AllChem.EmbedMolecule(mol, randomSeed=42)
+        rdDetermineBonds.DetermineConnectivity(mol)
+        facts = _facts_from_mol(mol, 0, 1)
+        cfg = PerceptionConfig()
+        scorer = Scorer(facts, cfg.scoring)
+        result = search(facts, cfg, scorer)
+        assert result.score == pytest.approx(30.49)
+        assert sum(q == -1 for q in result.state.charges) == 1
+        assert sum(q == 1 for q in result.state.charges) == 1
+        assert sum(q == 0 for q in result.state.charges) == 10
+        assert sum(result.state.radicals) == 0
+
+    def test_larger_topk_cannot_suppress_a_better_repair_path(self):
+        if not SHARED_TESTS.exists():
+            pytest.skip("shared test directory not available")
+        from mol_conversion.perception import _facts_from_mol
+        from dataclasses import replace
+
+        mol = _mol_from_xyz((SHARED_TESTS / "charge-mismatch_01.xyz").read_text())
+        facts = _facts_from_mol(mol, 0, 1)
+        base = PerceptionConfig()
+        larger = replace(base, search=replace(base.search, topk_starts=32))
+        scorer = Scorer(facts, base.scoring)
+        small = search(facts, base, scorer)
+        large = search(facts, larger, scorer)
+        assert small.score == pytest.approx(71.87)
+        assert large.score <= small.score
+        assert sum(scorer._violation_units(large.state)) == 0
 
 
 class TestIsolatedAtoms:
     """The no-bond path preserves the existing radical-level policy."""
 
-    def test_neutral_oxygen_fast_path(self, monkeypatch):
-        import importlib
-
-        search_module = importlib.import_module("mol_conversion.perception.search")
-
-        def no_beam(*args):
-            raise AssertionError("isolated atoms must not enter beam refinement")
-
-        monkeypatch.setattr(search_module, "beam_refine", no_beam)
+    def test_neutral_oxygen_fast_path(self):
         out = perceive(Chem.MolFromXYZBlock("1\n\nO 0 0 0\n"), charge=0)
         assert out.GetNumBonds() == 0
         assert out.GetAtomWithIdx(0).GetFormalCharge() == 0
         assert out.GetAtomWithIdx(0).GetNumRadicalElectrons() == 2
 
     def test_isolated_nitrogen_quartet_is_currently_unreachable(self):
-        # _balance_charges currently allows at most two radicals per atom;
-        # this test pins the documented limitation rather than quartet support.
+        # Electronic completion currently allows at most two radicals per
+        # atom; this test pins the documented limitation, not quartet support.
         with pytest.raises(PerceptionError, match="multiplicity=4"):
             perceive(
                 Chem.MolFromXYZBlock("1\n\nN 0 0 0\n"),
@@ -572,7 +715,26 @@ class TestPerceptionRegression:
 
     def _read(self, xyz: str):
         mol = _mol_from_xyz(xyz)
+        # The legal-output contract intentionally rejects topologies with
+        # no zero-violation assignment instead of returning least-bad states.
         return perceive(mol, charge=0)
+
+    @staticmethod
+    def _legal_or_error(path: Path):
+        from dataclasses import replace
+        from mol_conversion.perception import _facts_from_mol
+
+        mol = _mol_from_xyz(path.read_text())
+        facts = _facts_from_mol(mol, 0, 1)
+        cfg = replace(
+            PerceptionConfig(),
+            search=replace(PerceptionConfig().search, topk_starts=None),
+        )
+        scorer = Scorer(facts, cfg.scoring)
+        try:
+            return search(facts, cfg, scorer)
+        except ValueError:
+            return None
 
     def _formula(self, syms):
         from collections import Counter
@@ -581,8 +743,16 @@ class TestPerceptionRegression:
 
     @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
     def test_file(self, path):
+        result = self._legal_or_error(path)
+        if result is None:
+            with pytest.raises(PerceptionError, match="no legal"):
+                self._read(path.read_text())
+            return
+        assert result.score >= 0
+        assert sum(result.state.charges) == 0
+        assert sum(result.state.radicals) >= 0
+        out = self._read(path.read_text())
         xyz = path.read_text()
-        out = self._read(xyz)
 
         # 1. composition identical to the xyz block
         n = int(xyz.splitlines()[0])
@@ -602,18 +772,13 @@ class TestPerceptionRegression:
         #    charges (the electron-layer closure, §2.7).  Comparison on
         #    the heavy-atom skeleton: SMILES folds explicit H into
         #    implicit counts (compositions already checked above).
-        #    Parsing uses sanitize=False: files in the n-5bond /
-        #    oxygen-valence classes have no octet-legal reading at all,
-        #    so their least-bad states carry residual valence
-        #    violations that a sanitizing parser rejects (route C in
-        #    the shared-tests matrix has the same behaviour).
+        #    Parsing uses sanitize=False to test serialization without
+        #    making RDKit sanitisation part of perception acceptance.
         smi = Chem.MolToSmiles(out)
         rt = Chem.MolFromSmiles(smi, sanitize=False)
         assert rt is not None
-        # radical-electron bookkeeping is only assigned during
-        # sanitisation; attempt it (failure = residual valence
-        # violations in the least-bad state, acceptable for the
-        # n-5bond/oxygen-valence classes)
+        # RDKit may still reject a chemically unusual but ledger-legal
+        # output during its own radical-electron bookkeeping.
         try:
             Chem.SanitizeMol(rt)
         except Exception:

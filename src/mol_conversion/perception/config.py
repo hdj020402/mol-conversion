@@ -33,13 +33,12 @@ class ScoringConfig:
 
 @dataclass(frozen=True)
 class SearchConfig:
-    """Search parameters: top-k seeded starts + beam refinement."""
+    """Search parameters: BO enumeration + electronic completion."""
 
-    topk_starts: int = 8
-    beam_width: int = 3
-    beam_max_iterations: int = 50
-    beam_edges_per_iteration: int = 10
-    beam_min_improvement: float = 1e-6
+    # None enumerates the complete slot-capacity matching space.
+    topk_starts: int | None = 8
+    electron_exact_limit: int = 2_000_000
+    electron_width: int = 8
 
 
 @dataclass(frozen=True)
