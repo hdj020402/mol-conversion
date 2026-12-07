@@ -72,10 +72,13 @@ def perceive(
     _check_multiplicity(facts, multiplicity)
 
     scorer = Scorer(facts, cfg.scoring)
-    try:
-        result = search(facts, cfg, scorer)
-    except ValueError as exc:
-        raise PerceptionError(str(exc)) from exc
+    result = search(facts, cfg, scorer)
+    if result is None:
+        raise PerceptionError(
+            "perception found no legal bond-order/charge/radical assignment "
+            f"in the configured search space (charge={charge}, "
+            f"multiplicity={multiplicity})"
+        )
 
     # search() returns only complete legal states. Keep these checks as
     # defensive assertions of the global constraints at the public boundary.

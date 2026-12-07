@@ -731,10 +731,7 @@ class TestPerceptionRegression:
             search=replace(PerceptionConfig().search, topk_starts=None),
         )
         scorer = Scorer(facts, cfg.scoring)
-        try:
-            return search(facts, cfg, scorer)
-        except ValueError:
-            return None
+        return search(facts, cfg, scorer)
 
     def _formula(self, syms):
         from collections import Counter

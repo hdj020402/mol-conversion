@@ -124,7 +124,9 @@ def _ladder_excess(scorer: Scorer, state: PerceptionState) -> int:
     return int(np.maximum(valence - lowest, 0).sum())
 
 
-def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> SearchResult:
+def search(
+    facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer
+) -> SearchResult | None:
     """Enumerate BO proposals, complete their electrons, and rank only
     legally completed states. No violating fallback is returned."""
     matchings = enumerate_top_matchings(
@@ -147,10 +149,4 @@ def search(facts: MoleculeFacts, cfg: PerceptionConfig, scorer: Scorer) -> Searc
         if best is None or _state_key(scorer, state) < _state_key(scorer, best.state):
             best = SearchResult(state, scorer.score(state))
 
-    if best is None:
-        raise ValueError(
-            "perception found no legal bond-order/charge/radical assignment "
-            f"in the configured search space (charge={facts.charge}, "
-            f"multiplicity={facts.multiplicity}, matchings={len(matchings)})"
-        )
     return best
