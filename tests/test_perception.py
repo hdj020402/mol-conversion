@@ -31,7 +31,11 @@ from mol_conversion.perception import tables
 from mol_conversion.perception.config import PerceptionConfig, ScoringConfig
 from mol_conversion.perception.electrons import electronic_best
 from mol_conversion.perception.scoring import Scorer
-from mol_conversion.perception.search import _state_key, enumerate_top_matchings, search
+from mol_conversion.perception.searching import (
+    _state_key,
+    enumerate_top_matchings,
+    search,
+)
 from mol_conversion.perception.state import MoleculeFacts, PerceptionState
 from mol_conversion.perception.tables import vdw_radius
 from mol_conversion.perception.utils import (

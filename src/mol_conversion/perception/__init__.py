@@ -20,7 +20,7 @@ from rdkit import Chem
 
 from .config import PerceptionConfig
 from .scoring import Scorer
-from .search import SearchResult, search
+from .searching import SearchResult, search
 from .state import MoleculeFacts
 from . import tables
 

@@ -12,7 +12,7 @@ src/mol_conversion/perception/
 ├── scoring.py    # Scorer: 向量化打分 + 三道合法性关 + 价态误差
 ├── utils.py      # 骨架数组聚合、电子账与价态派生规则
 ├── electrons.py  # 固定 BO 的电荷/自由基联合 DP 补全
-├── search.py     # π 匹配提议 + 全局 Lewis 状态比较 + 局部重排
+├── searching.py  # π 匹配提议 + 全局 Lewis 状态比较
 └── tables.py     # RDKit PeriodicTable 封装 + Pauling 电负性表 (PubChem)
 ```
 
