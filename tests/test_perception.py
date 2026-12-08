@@ -464,6 +464,15 @@ class TestValenceBasics:
         assert self._perceive("S", charge=None) == "[H]S[H]"
         assert self._perceive("S", charge=0) == "[H]S[H]"
 
+    def test_sulfate_distributes_charge_over_oxygen_atoms(self):
+        out = self._perceive("OS(=O)(=O)O", charge=-2)
+        mol = Chem.MolFromSmiles(out)
+        assert mol is not None
+        charges = [a.GetFormalCharge() for a in mol.GetAtoms()]
+        assert charges.count(-1) == 2
+        assert all(q in (-1, 0, 1) for q in charges)
+        assert sum(charges) == -2
+
 
 class TestLinearSkeletons:
     """Slot-capacity matching: an atom with >= 2 slots must be able to
@@ -600,7 +609,10 @@ class TestJointElectronicCompletion:
         from mol_conversion.perception.electrons import _local_readings
 
         local = _local_readings(
-            facts, bo_sum(facts.edges, bo_array, facts.n_atoms), cfg.scoring
+            facts,
+            bo_sum(facts.edges, bo_array, facts.n_atoms),
+            cfg.scoring,
+            cfg.search.max_atom_charge,
         )
         expected = None
         expected_key = None
@@ -701,6 +713,20 @@ class TestIsolatedAtoms:
         assert out.GetNumBonds() == 0
         assert out.GetAtomWithIdx(0).GetFormalCharge() == 0
         assert out.GetAtomWithIdx(0).GetNumRadicalElectrons() == 2
+
+    def test_oxide_dianion_requires_extended_local_charge(self):
+        from dataclasses import replace
+
+        mol = Chem.MolFromXYZBlock("1\n\nO 0 0 0\n")
+        base = PerceptionConfig()
+        with pytest.raises(PerceptionError, match="configured search space"):
+            perceive(mol, charge=-2, config=base)
+
+        extended = replace(base, search=replace(base.search, max_atom_charge=2))
+        out = perceive(mol, charge=-2, config=extended)
+        atom = out.GetAtomWithIdx(0)
+        assert atom.GetFormalCharge() == -2
+        assert atom.GetNumRadicalElectrons() == 0
 
     def test_isolated_nitrogen_quartet_is_currently_unreachable(self):
         # Electronic completion currently allows at most two radicals per

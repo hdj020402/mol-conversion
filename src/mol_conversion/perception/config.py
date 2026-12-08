@@ -35,6 +35,8 @@ class ScoringConfig:
 class SearchConfig:
     """Search parameters: BO enumeration + electronic completion."""
 
+    # Maximum absolute formal charge per atom: 1 admits -1, 0 and +1.
+    max_atom_charge: int = 1
     # None enumerates the complete slot-capacity matching space.
     topk_starts: int | None = 8
     # None disables the exact-DP size limit and never truncates prefixes.

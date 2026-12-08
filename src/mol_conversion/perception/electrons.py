@@ -16,15 +16,22 @@ _Partial = tuple[float, tuple[int, ...], tuple[int, ...]]
 
 
 def _local_readings(
-    facts: MoleculeFacts, bo_sums: np.ndarray, scoring: ScoringConfig
+    facts: MoleculeFacts,
+    bo_sums: np.ndarray,
+    scoring: ScoringConfig,
+    max_atom_charge: int,
 ) -> list[list[tuple[int, int, float]]]:
     """Legal local (charge, radical) readings at the current bond orders.
 
-    The cap bounds charge without choosing it: a neutral octet is not
-    imposed on onium or higher-period centres. Radical parity follows the
-    actual non-bonding electron count; at most two radicals per atom are
-    admitted, consistently with the existing search-space boundary.
+    ``max_atom_charge`` bounds the absolute local charge, independently of
+    the total molecular charge. The cap further restricts charge without
+    choosing it: a neutral octet is not imposed on onium or higher-period
+    centres. Radical parity follows the actual non-bonding electron count;
+    at most two radicals per atom are admitted, consistently with the
+    existing search-space boundary.
     """
+    if max_atom_charge < 0:
+        raise ValueError("max_atom_charge must be non-negative")
     ve = facts.valence_electrons.astype(np.int64)
     options: list[list[tuple[int, int, float]]] = []
     for a in range(facts.n_atoms):
@@ -33,8 +40,8 @@ def _local_readings(
         shell = int(facts.shells[a])
         # cap(q) >= b is necessary for at least rad=0. Unlike neutral
         # valence rules, these bounds allow charged onium readings.
-        q_min = b + v - shell
-        q_max = v - b
+        q_min = max(b + v - shell, -max_atom_charge)
+        q_max = min(v - b, max_atom_charge)
         atom_options: list[tuple[int, int, float]] = []
         for q in range(q_min, q_max + 1):
             nb = v - q - b
@@ -137,7 +144,7 @@ def electronic_best(
     DP prefixes untruncated.
     """
     bo_sums = bo_sum(facts.edges, bond_orders, facts.n_atoms)
-    options = _local_readings(facts, bo_sums, scorer.cfg)
+    options = _local_readings(facts, bo_sums, scorer.cfg, cfg.max_atom_charge)
     if any(not atom_options for atom_options in options):
         return None
     if cfg.electron_exact_limit is None:
