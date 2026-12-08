@@ -133,20 +133,17 @@ def search(
         facts, _bonded_pair_weights(facts), _slot_count(facts), cfg.search.topk_starts
     )
     best: SearchResult | None = None
-    completions: dict[bytes, PerceptionState | None] = {}
+    best_key: tuple[float, int, bytes] | None = None
 
     for matching in matchings:
         bo = np.ones(facts.n_bonds, dtype=np.int64)
         np.add.at(bo, list(matching), 1)
-        key = bo.tobytes()
-        if key not in completions:
-            completions[key] = electronic_best(
-                facts, bo, cfg.search, scorer, _state_key
-            )
-        state = completions[key]
+        state = electronic_best(facts, bo, cfg.search, scorer, _state_key)
         if state is None:
             continue
-        if best is None or _state_key(scorer, state) < _state_key(scorer, best.state):
-            best = SearchResult(state, scorer.score(state))
+        key = _state_key(scorer, state)
+        if best_key is None or key < best_key:
+            best = SearchResult(state, key[0])
+            best_key = key
 
     return best

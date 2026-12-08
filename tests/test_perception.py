@@ -569,6 +569,44 @@ class TestSearchInternals:
 
 
 class TestJointElectronicCompletion:
+    def test_exact_completion_uses_full_scorer_not_local_prefix_cost(self):
+        # The zwitterion has the higher atom-local cost (46.89 vs 40), but
+        # one N+/N- polar bond folds its charged-site term by 10. Dropping
+        # that pair during final DP selection used to return the radicals.
+        facts = _synthetic_facts([7, 7], [(0, 1)])
+        cfg = PerceptionConfig()
+        scorer = Scorer(facts, cfg.scoring)
+        state = electronic_best(
+            facts,
+            np.array([2], dtype=np.int64),
+            cfg.search,
+            scorer,
+            _state_key,
+        )
+        assert state is not None
+        assert state.charges.tolist() == [1, -1]
+        assert state.radicals.tolist() == [0, 0]
+        assert scorer.score(state) == pytest.approx(36.89)
+
+    def test_exact_radical_pruning_keeps_feasible_prefixes(self):
+        # A capped suffix bound must use maximum remaining radicals, not
+        # the minimum: two O atoms can supply (1,1) even though each also
+        # has a zero-radical option. This protects O2 triplet completion.
+        facts = _synthetic_facts([8, 8], [(0, 1)], multiplicity=3)
+        cfg = PerceptionConfig()
+        scorer = Scorer(facts, cfg.scoring)
+        state = electronic_best(
+            facts,
+            np.array([1], dtype=np.int64),
+            cfg.search,
+            scorer,
+            _state_key,
+        )
+        assert state is not None
+        assert state.charges.tolist() == [0, 0]
+        assert state.radicals.tolist() == [1, 1]
+        assert scorer.score(state) == pytest.approx(40.0)
+
     def test_onium_charge_comes_from_cap_not_hardcoded_element_rule(self):
         # A neutral free O atom has the ground-state diradical reading;
         # charge=+1 flips the ledger parity, so it cannot be closed shell.
@@ -611,7 +649,6 @@ class TestJointElectronicCompletion:
         local = _local_readings(
             facts,
             bo_sum(facts.edges, bo_array, facts.n_atoms),
-            cfg.scoring,
             cfg.search.max_atom_charge,
         )
         expected = None
@@ -630,6 +667,28 @@ class TestJointElectronicCompletion:
         assert got.charges.tolist() == expected.charges.tolist()
         assert got.radicals.tolist() == expected.radicals.tolist()
         assert scorer.score(got) == expected_key[0]
+
+    def test_bounded_completion_scores_all_surviving_final_candidates(self):
+        from dataclasses import replace
+
+        facts = _synthetic_facts([7, 7], [(0, 1)])
+        base = PerceptionConfig()
+        cfg = replace(
+            base,
+            search=replace(base.search, electron_exact_limit=1, electron_width=8),
+        )
+        scorer = Scorer(facts, cfg.scoring)
+        state = electronic_best(
+            facts,
+            np.array([2], dtype=np.int64),
+            cfg.search,
+            scorer,
+            _state_key,
+        )
+        assert state is not None
+        assert state.charges.tolist() == [1, -1]
+        assert state.radicals.tolist() == [0, 0]
+        assert scorer.score(state) == pytest.approx(36.89)
 
     def test_unlimited_electron_completion_ignores_width_and_limit(self):
         from dataclasses import replace
