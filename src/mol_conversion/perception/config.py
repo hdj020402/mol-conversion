@@ -37,7 +37,9 @@ class SearchConfig:
 
     # None enumerates the complete slot-capacity matching space.
     topk_starts: int | None = 8
-    electron_exact_limit: int = 2_000_000
+    # None disables the exact-DP size limit and never truncates prefixes.
+    electron_exact_limit: int | None = 2_000_000
+    # Used only when the local option product exceeds the exact limit.
     electron_width: int = 8
 
 

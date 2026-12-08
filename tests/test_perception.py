@@ -619,6 +619,31 @@ class TestJointElectronicCompletion:
         assert got.radicals.tolist() == expected.radicals.tolist()
         assert scorer.score(got) == expected_key[0]
 
+    def test_unlimited_electron_completion_ignores_width_and_limit(self):
+        from dataclasses import replace
+
+        facts = _synthetic_facts([6, 8, 8], [(1, 2), (0, 2)])
+        base = PerceptionConfig()
+        unlimited = replace(
+            base,
+            search=replace(
+                base.search,
+                electron_exact_limit=None,
+                electron_width=1,
+            ),
+        )
+        scorer = Scorer(facts, base.scoring)
+        state = electronic_best(
+            facts,
+            np.array([1, 2], dtype=np.int64),
+            unlimited.search,
+            scorer,
+            _state_key,
+        )
+        assert state is not None
+        assert state.charges.tolist() == [0, -1, 1]
+        assert state.radicals.tolist() == [2, 0, 0]
+
     def test_neutral_zwitterion_is_a_seed_not_a_beam_only_reading(self):
         facts = _synthetic_facts([6, 8, 8], [(1, 2), (0, 2)])
         cfg = PerceptionConfig()

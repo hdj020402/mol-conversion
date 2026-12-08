@@ -53,7 +53,7 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 
 - BO 枚举: `_slot_count` 只负责几何 BO 提议，电子账/壳层余量双上界 → 仅两端皆有槽位且 closeness > 0 的键入候选 → 最大权重贪心 + drop-one 扰动。`topk_starts=k` 返回最多 k 个权重优先结果，并额外保留空匹配作为全单键候选；`topk_starts=None` 去掉结果数和 `len(cand)` 限制，穷尽 slots 定义的匹配空间。`discovered` 在入队时去重，避免同一匹配沿多条路径重复进入 frontier。
 - **联合电子补全 (2026-12 重构)**: 固定 BO 后，`electrons.py` 对每原子枚举 cap 与电子账允许的 `(q,rad)`，再用逐原子 DP 同时满足总电荷和 multiplicity 下界。`cap` 只排除不可能，不直接决定电荷；是否闭壳由 `nb` 奇偶和全局 multiplicity 决定。`q=0`、净电荷、非相邻电荷分离、N⁺=O/O⁺/C⁻ 等局部读法都在同一候选空间内，Scorer 最终裁决。中性内盐在普通电子补全中直接生成。
-- 小型局部选项积 `<= electron_exact_limit` 时 DP 按 `(累计电荷, 截断自由基和)` 合并前缀，保留完整候选空间；更大空间按 `electron_width` 截断，是明确的启发式近似，不宣称全局最优。非局部极性键折叠只依赖完整电荷向量，在同一电荷向量内部不会逆转局部排序。
+- 小型局部选项积 `<= electron_exact_limit` 时 DP 按 `(累计电荷, 截断自由基和)` 合并前缀，保留完整候选空间；更大空间按 `electron_width` 截断，是明确的启发式近似，不宣称全局最优。`electron_exact_limit=None` 时不计算组合乘积、从不启用 `electron_width`，与 `topk_starts=None` 一样表示不设置该层上限；仍受 BO 模型、局部候选和 DP 合并规则限制。非局部极性键折叠只依赖完整电荷向量，在同一电荷向量内部不会逆转局部排序。
 - **无局部重排 / 无非法 fallback**: BO 枚举和 DP 已覆盖旧局部重排的合法状态生成职责，因此旧单边/π 交换、`_charge_moves`、`_repair_ledger`、`_balance_charges` 均已移除。每个 BO 的最佳合法状态直接按 `(score, ladder-excess)` 比较；若没有合法状态，直接抛出 `PerceptionError`，不返回带 atom violation 的结构。有限 top-k 或 DP 截断仍意味着大分子是启发式搜索；`topk_starts=None` 仅在 BO 层面提供完整匹配枚举。
 - charge/multiplicity 语义 (2026-11-28 定案): `charge=None` 是 `charge=0` 的别名——搜索从不发明净电荷, "自由电子账"与"中性约束"在本实现中行为重合 (内盐读法在两者下都可达且按打分裁决); no-charge 的独立 radical 路径 (奇偶最小值, 曾导致氮宾在两模式下输出不同) 已删除, 两条输入统一走联合电子补全。`multiplicity=None` 同样归一为 1 并执行奇偶预检; 奇数电子体系须显式给出与电子数奇偶相容的 multiplicity。perceive 的 API 保留 None 参数以兼容调用方, 在入口处统一归一化; `MoleculeFacts`、Scorer 和搜索内部只接受归一化后的 int。
 - 合法性三道关 (scoring `_violation_units`): 价态上限 (第一/二周期公式, 含 rad 占额度) / 原子电子账奇偶 / 非负; 外加总电荷与 multiplicity 下界两道全局关。

@@ -133,17 +133,22 @@ def electronic_best(
     the complete charge vector, so it cannot reverse the ordering of two
     states sharing a charge vector. Small local products are exhaustive;
     larger products use bounded prefixes and are explicitly heuristic.
+    ``electron_exact_limit=None`` disables the size limit and leaves all
+    DP prefixes untruncated.
     """
     bo_sums = bo_sum(facts.edges, bond_orders, facts.n_atoms)
     options = _local_readings(facts, bo_sums, scorer.cfg)
     if any(not atom_options for atom_options in options):
         return None
-    product = 1
-    for atom_options in options:
-        product *= len(atom_options)
-        if product > cfg.electron_exact_limit:
-            break
-    width = None if product <= cfg.electron_exact_limit else cfg.electron_width
+    if cfg.electron_exact_limit is None:
+        width = None
+    else:
+        product = 1
+        for atom_options in options:
+            product *= len(atom_options)
+            if product > cfg.electron_exact_limit:
+                break
+        width = None if product <= cfg.electron_exact_limit else cfg.electron_width
     partials = _complete(options, facts.charge, facts.multiplicity - 1, width)
     best: PerceptionState | None = None
     best_key = None
