@@ -64,7 +64,7 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 
 ## 8. 已知边界
 
-- 典型价阶梯 `typical_valences(ve, shell)` (v0 = clip(8−ve), 步长 2, 到 cap) 替代 RDKit `GetValenceList` 作为 rad 选档与 valence_error 的参考线: 后者 Cl/Br 残缺 (只记 1) 且内部不一致 (I 记 1,3,5)。阶梯推导的 Cl [1,3,5,7] 使 HClO..HClO₄ 全系列合法。
+- 典型价阶梯 `typical_valences(ve, shell)` (v0 = clip(8−ve), 步长 2, 到 cap) 替代 RDKit `GetValenceList` 作为 rad 选档与 valence_error 的参考线: 后者 Cl/Br 残缺 (只记 1) 且内部不一致 (I 记 1,3,5)。阶梯推导的 Cl [1,3,5,7] 使 HClO..HClO₄ 全系列合法。`effective_valences(ve,shell,q)` 先用 `ve-q` 生成等效中性电子数的阶梯, 再受 charge-aware cap 截断, 不再保留带电前的中性档位: N+ 参考 4、O+ 参考 3、N- 参考 2、O- 参考 1。
 - 槽位 = min(ve − deg, shell − ve + 1 − deg): 电子账与壳层余量 (含 +1 的 onium 捐赠容差) 双上界; base/spare 概念已删。
 - 无边路径: `search()` 的联合电子补全自然处理空 BO；总电荷和 multiplicity 仍由 `perceive()` 独立终检。该路径不扩大自由基搜索空间。
 - rad 档位 = 当前 BO/q 下到最近 effective-valence 档位的 gap: 优先取满足电子账奇偶且不小于 gap 的最小 rad, 并受非负电子账和 charge-aware cap 约束; 若该 gap 无法直接满足, 保留最大的合法 rad。由此中性 N 单键得到 rad=2 (氮宾), 孤立 C/N 分别得到 rad=4/3, 不再人为限制单原子 rad ≤ 2。**multiplicity 支持边界**: multiplicity 仍是 `rad.sum() >= mult - 1` 的总电子数下界, 不是单原子上限或精确自旋组态。参考价态 gap 是主族 Lewis 候选生成规则, 不宣称对金属和未覆盖价态普遍成立; 电子账 cap 和 Scorer 仍负责排除/排序具体读法。

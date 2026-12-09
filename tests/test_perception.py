@@ -534,8 +534,8 @@ class TestSearchInternals:
         q = np.array([1, 1, -1], dtype=np.int64)
         bond_sums = np.array([2, 4, 3], dtype=np.int64)
         assert nonbonding(ve, q, bond_sums).tolist() == [3, 0, 2]
-        assert effective_valences(6, 8, 1) == (2, 3)
-        assert effective_valences(5, 8, 1) == (3, 4)
+        assert effective_valences(6, 8, 1) == (3,)
+        assert effective_valences(5, 8, 1) == (4,)
         assert effective_valences(4, 8, -1) == (3,)
 
     def test_matching_preserves_duplicate_pairs_and_characterizes_frontier(self):

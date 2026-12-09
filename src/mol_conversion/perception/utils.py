@@ -60,8 +60,12 @@ def typical_valences(ve: int, shell: int) -> tuple[int, ...]:
 
 @lru_cache(maxsize=None)
 def effective_valences(ve: int, shell: int, charge: int) -> tuple[int, ...]:
-    """Typical valences at an atom's current charge: neutral rungs allowed
-    by the charge-aware cap, plus the cap itself (O+ can hold three bonds,
-    C- can hold three)."""
+    """Typical valences for the charge-adjusted electron count.
+
+    A formal charge changes the electron count used to derive the neutral
+    valence ladder: N+ has 5-1=4 electrons and therefore the carbon-like
+    valence 4; O+ has 6-1=5 and the nitrogen-like valence 3. The
+    charge-aware cap remains a hard upper bound.
+    """
     cap = valence_cap(ve, shell, charge)
-    return tuple(sorted({v for v in typical_valences(ve, shell) if v <= cap} | {cap}))
+    return tuple(v for v in typical_valences(ve - charge, shell) if v <= cap)
