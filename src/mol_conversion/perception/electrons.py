@@ -27,16 +27,16 @@ def _local_readings(
     ``max_atom_charge`` bounds the absolute local charge, independently of
     the total molecular charge. The cap further restricts charge without
     choosing it: a neutral octet is not imposed on onium or higher-period
-    centres. Radical parity follows the actual non-bonding electron count;
-    at most two radicals per atom are admitted, consistently with the
-    existing search-space boundary.
+    centres. Radicals fill the gap to the nearest effective valence where
+    possible, with the smallest ledger-compatible count at least that large;
+    otherwise the largest legal count is retained.
     """
     if max_atom_charge < 0:
         raise ValueError("max_atom_charge must be non-negative")
     options: _Options = []
-    for a, ve in enumerate(facts.valence_electrons):
+    for a in range(facts.n_atoms):
         b = int(bo_sums[a])
-        v = int(ve)
+        v = int(facts.valence_electrons[a])
         shell = int(facts.shells[a])
         # cap(q) >= b is necessary for at least rad=0. Unlike neutral
         # valence rules, these bounds allow charged onium readings.
@@ -46,8 +46,18 @@ def _local_readings(
         for q in range(q_min, q_max + 1):
             nb = v - q - b
             cap = int(valence_cap(v, shell, q))
-            for rad in range(nb % 2, min(nb, 2) + 1, 2):
-                if b + rad <= cap:
+            eff = effective_valences(v, shell, q)
+            valence = min(eff, key=lambda value: (abs(b - value), value))
+            gap = abs(b - valence)
+            rad = gap + (nb - gap) % 2
+            if rad <= nb and b + rad <= cap:
+                atom_options.append((q, rad))
+            else:
+                # When the nominal gap is incompatible with the ledger or
+                # cap, retain the largest legal radical count instead.
+                rad = min(nb, cap - b)
+                rad -= (nb - rad) % 2
+                if rad >= 0:
                     atom_options.append((q, rad))
         options.append(atom_options)
     return options

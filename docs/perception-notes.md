@@ -67,7 +67,7 @@ spec 的 11 项移植表在实现审阅后收敛为 6 项, 删除的四项及理
 - 典型价阶梯 `typical_valences(ve, shell)` (v0 = clip(8−ve), 步长 2, 到 cap) 替代 RDKit `GetValenceList` 作为 rad 选档与 valence_error 的参考线: 后者 Cl/Br 残缺 (只记 1) 且内部不一致 (I 记 1,3,5)。阶梯推导的 Cl [1,3,5,7] 使 HClO..HClO₄ 全系列合法。
 - 槽位 = min(ve − deg, shell − ve + 1 − deg): 电子账与壳层余量 (含 +1 的 onium 捐赠容差) 双上界; base/spare 概念已删。
 - 无边路径: `search()` 的联合电子补全自然处理空 BO；总电荷和 multiplicity 仍由 `perceive()` 独立终检。该路径不扩大自由基搜索空间。
-- rad 档位 = 当前 BO/q 下按电子账奇偶生成, 单原子选档上限 rad ≤ 2 且受 charge-aware cap 约束, 不再受全单键 π 槽位限制。**multiplicity 支持边界**: multiplicity 仍是 `rad.sum() >= mult - 1` 的总电子数下界, 不是单原子上限; 两个原子各 2 rad 可满足更高多重度的下界。反过来, 当前电子补全和局部重排均不构造单原子 rad ≥ 3 的状态, 因此孤立 N quartet (需 3 rad) 等输入会抛出 `PerceptionError`; 不能笼统理解为所有 `multiplicity > 3` 均不支持。
+- rad 档位 = 当前 BO/q 下到最近 effective-valence 档位的 gap: 优先取满足电子账奇偶且不小于 gap 的最小 rad, 并受非负电子账和 charge-aware cap 约束; 若该 gap 无法直接满足, 保留最大的合法 rad。由此中性 N 单键得到 rad=2 (氮宾), 孤立 C/N 分别得到 rad=4/3, 不再人为限制单原子 rad ≤ 2。**multiplicity 支持边界**: multiplicity 仍是 `rad.sum() >= mult - 1` 的总电子数下界, 不是单原子上限或精确自旋组态。参考价态 gap 是主族 Lewis 候选生成规则, 不宣称对金属和未覆盖价态普遍成立; 电子账 cap 和 Scorer 仍负责排除/排序具体读法。
 - 阶梯公式的 ve>8 退化: 仅 Co/Ni/Cu、Rh/Pd/Ag、Tb..Lu (65-71)、Ir/Pt/Au、Am..Lr (97-103) 这些元素的 RDKit ve 超过 8, 阶梯被 clip 到 0 起步, 无化学含义 (d 区后段与镧系/锕系的 s+d 计数); 其余元素阶梯均有正常起点。Sn/Pb (14 族重元素) 惰性对 2 价档不在阶梯内, 吃软罚。均为金属/边界元素, 记录不修。
 - 硝酸等含 OH 的两性酸倾向中性自由基读法; 臭氧同理 (实测: radical_weight 需 ≥25 才翻向 [O-][O+]=O, 且 25 时 25 文件回归 0 diff、氮宾/cm05 不变)——电荷-vs-自由基权重比是校准阶段的核心旋钮。
 - 序列化边界: 中性超价 Cl (O=Cl(=O)(=O)O) 能通过 SanitizeMol, 但其 CLEANUP 子步骤会把键级改写为单键并折成 [O-][Cl+3] 形式; 单独跑价态检查 (SANITIZE_PROPERTIES) 则直接拒绝。去 H 输出标准 SMILES 须用 Chem.RemoveHs(out, sanitize=False)。

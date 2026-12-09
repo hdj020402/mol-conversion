@@ -464,6 +464,15 @@ class TestValenceBasics:
         assert self._perceive("S", charge=None) == "[H]S[H]"
         assert self._perceive("S", charge=0) == "[H]S[H]"
 
+    @pytest.mark.parametrize("smi", ["[CH2]", "[NH]"])
+    def test_carbene_and_nitrene_fill_valence_gap(self, smi):
+        out = self._perceive(smi, multiplicity=3)
+        mol = Chem.MolFromSmiles(out)
+        assert mol is not None
+        heavy = next(a for a in mol.GetAtoms() if a.GetAtomicNum() > 1)
+        assert heavy.GetFormalCharge() == 0
+        assert heavy.GetNumRadicalElectrons() == 2
+
     def test_sulfate_distributes_charge_over_oxygen_atoms(self):
         out = self._perceive("OS(=O)(=O)O", charge=-2)
         mol = Chem.MolFromSmiles(out)
@@ -570,23 +579,23 @@ class TestSearchInternals:
 
 class TestJointElectronicCompletion:
     def test_exact_completion_uses_full_scorer_not_local_prefix_cost(self):
-        # The zwitterion has the higher atom-local cost (46.89 vs 40), but
-        # one N+/N- polar bond folds its charged-site term by 10. Dropping
+        # The zwitterion has the higher atom-local cost (80.89 vs 80), but
+        # one C+/C- polar bond folds its charged-site term by 10. Dropping
         # that pair during final DP selection used to return the radicals.
-        facts = _synthetic_facts([7, 7], [(0, 1)])
+        facts = _synthetic_facts([6, 6], [(0, 1)])
         cfg = PerceptionConfig()
         scorer = Scorer(facts, cfg.scoring)
         state = electronic_best(
             facts,
-            np.array([2], dtype=np.int64),
+            np.array([1], dtype=np.int64),
             cfg.search,
             scorer,
             _state_key,
         )
         assert state is not None
         assert state.charges.tolist() == [1, -1]
-        assert state.radicals.tolist() == [0, 0]
-        assert scorer.score(state) == pytest.approx(36.89)
+        assert state.radicals.tolist() == [2, 2]
+        assert scorer.score(state) == pytest.approx(70.89)
 
     def test_exact_triplet_completion_distributes_radicals(self):
         # Multiplicity remains a complete-state constraint: two O atoms
@@ -607,8 +616,8 @@ class TestJointElectronicCompletion:
         assert scorer.score(state) == pytest.approx(40.0)
 
     def test_onium_charge_comes_from_cap_not_hardcoded_element_rule(self):
-        # A neutral free O atom has the ground-state diradical reading;
-        # charge=+1 flips the ledger parity, so it cannot be closed shell.
+        # A charged free O atom fills its valence gap to the nearest
+        # effective valence; q=+1 gives three radical electrons here.
         facts = _synthetic_facts([8], [], charge=1, multiplicity=2)
         cfg = PerceptionConfig()
         scorer = Scorer(facts, cfg.scoring)
@@ -617,7 +626,7 @@ class TestJointElectronicCompletion:
         )
         assert state is not None
         assert state.charges.tolist() == [1]
-        assert state.radicals.tolist() == [1]
+        assert state.radicals.tolist() == [3]
 
     @pytest.mark.parametrize(
         "atomic_numbers,edges,bo,charge,multiplicity",
@@ -670,7 +679,7 @@ class TestJointElectronicCompletion:
     def test_bounded_completion_scores_all_surviving_final_candidates(self):
         from dataclasses import replace
 
-        facts = _synthetic_facts([7, 7], [(0, 1)])
+        facts = _synthetic_facts([6, 6], [(0, 1)])
         base = PerceptionConfig()
         cfg = replace(
             base,
@@ -679,15 +688,15 @@ class TestJointElectronicCompletion:
         scorer = Scorer(facts, cfg.scoring)
         state = electronic_best(
             facts,
-            np.array([2], dtype=np.int64),
+            np.array([1], dtype=np.int64),
             cfg.search,
             scorer,
             _state_key,
         )
         assert state is not None
         assert state.charges.tolist() == [1, -1]
-        assert state.radicals.tolist() == [0, 0]
-        assert scorer.score(state) == pytest.approx(36.89)
+        assert state.radicals.tolist() == [2, 2]
+        assert scorer.score(state) == pytest.approx(70.89)
 
     def test_unlimited_electron_completion_ignores_width_and_limit(self):
         from dataclasses import replace
@@ -786,15 +795,30 @@ class TestIsolatedAtoms:
         assert atom.GetFormalCharge() == -2
         assert atom.GetNumRadicalElectrons() == 0
 
-    def test_isolated_nitrogen_quartet_is_currently_unreachable(self):
-        # Electronic completion currently allows at most two radicals per
-        # atom; this test pins the documented limitation, not quartet support.
-        with pytest.raises(PerceptionError, match="multiplicity=4"):
-            perceive(
-                Chem.MolFromXYZBlock("1\n\nN 0 0 0\n"),
-                charge=0,
-                multiplicity=4,
-            )
+    @pytest.mark.parametrize(
+        "symbol,multiplicity,expected_radicals",
+        [("C", 5, 4), ("N", 4, 3)],
+    )
+    def test_isolated_atom_fills_valence_gap_with_radicals(
+        self, symbol, multiplicity, expected_radicals
+    ):
+        out = perceive(
+            Chem.MolFromXYZBlock(f"1\n\n{symbol} 0 0 0\n"),
+            charge=0,
+            multiplicity=multiplicity,
+        )
+        atom = out.GetAtomWithIdx(0)
+        assert atom.GetFormalCharge() == 0
+        assert atom.GetNumRadicalElectrons() == expected_radicals
+
+    def test_isolated_carbon_gap_beats_lower_radical_ledger_reading(self):
+        # Multiplicity=1 is still only a lower bound. The gap-derived rule
+        # selects the four-radical neutral carbon reading even though the
+        # electron-count parity would also permit rad=0 or rad=2.
+        out = perceive(Chem.MolFromXYZBlock("1\n\nC 0 0 0\n"), charge=0)
+        atom = out.GetAtomWithIdx(0)
+        assert atom.GetFormalCharge() == 0
+        assert atom.GetNumRadicalElectrons() == 4
 
 
 class TestDissectedCaseGeometry:
