@@ -106,14 +106,6 @@ def _exact_assignments(
 ) -> Iterator[_Assignment]:
     """Stream every globally feasible assignment, without scoring prefixes."""
     suffix_min, suffix_max = _charge_suffix_bounds(options)
-    suffix_max_radicals = [0] * (len(options) + 1)
-    for i in range(len(options) - 1, -1, -1):
-        # Saturating addition keeps this a true upper bound when the
-        # accumulated radical lower bound is capped at min_radicals.
-        suffix_max_radicals[i] = min(
-            max(rad for _, rad in options[i]) + suffix_max_radicals[i + 1],
-            min_radicals,
-        )
     qs = [0] * len(options)
     rs = [0] * len(options)
 
@@ -126,9 +118,7 @@ def _exact_assignments(
             new_q = sum_q + q
             if not (suffix_min[i + 1] <= charge - new_q <= suffix_max[i + 1]):
                 continue
-            new_r = min(sum_r + rad, min_radicals)
-            if new_r + suffix_max_radicals[i + 1] < min_radicals:
-                continue
+            new_r = sum_r + rad
             qs[i], rs[i] = q, rad
             yield from visit(i + 1, new_q, new_r)
 

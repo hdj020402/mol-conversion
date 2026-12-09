@@ -588,10 +588,9 @@ class TestJointElectronicCompletion:
         assert state.radicals.tolist() == [0, 0]
         assert scorer.score(state) == pytest.approx(36.89)
 
-    def test_exact_radical_pruning_keeps_feasible_prefixes(self):
-        # A capped suffix bound must use maximum remaining radicals, not
-        # the minimum: two O atoms can supply (1,1) even though each also
-        # has a zero-radical option. This protects O2 triplet completion.
+    def test_exact_triplet_completion_distributes_radicals(self):
+        # Multiplicity remains a complete-state constraint: two O atoms
+        # can supply (1,1) even though each also has a zero-radical option.
         facts = _synthetic_facts([8, 8], [(0, 1)], multiplicity=3)
         cfg = PerceptionConfig()
         scorer = Scorer(facts, cfg.scoring)
