@@ -615,10 +615,10 @@ class TestJointElectronicCompletion:
         assert state.radicals.tolist() == [1, 1]
         assert scorer.score(state) == pytest.approx(40.0)
 
-    def test_onium_charge_comes_from_cap_not_hardcoded_element_rule(self):
-        # A charged free O atom fills its valence gap to the nearest
-        # effective valence; q=+1 gives three radical electrons here.
-        facts = _synthetic_facts([8], [], charge=1, multiplicity=2)
+    def test_isolated_oxygen_cation_uses_quartet_ground_state(self):
+        # Atomic O+ has three unpaired valence electrons in its ground
+        # state. Multiplicity=4 expresses the corresponding lower bound.
+        facts = _synthetic_facts([8], [], charge=1, multiplicity=4)
         cfg = PerceptionConfig()
         scorer = Scorer(facts, cfg.scoring)
         state = electronic_best(
@@ -627,6 +627,7 @@ class TestJointElectronicCompletion:
         assert state is not None
         assert state.charges.tolist() == [1]
         assert state.radicals.tolist() == [3]
+        assert scorer._violation_units(state) == (0, 0)
 
     @pytest.mark.parametrize(
         "atomic_numbers,edges,bo,charge,multiplicity",
