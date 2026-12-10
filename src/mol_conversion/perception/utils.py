@@ -47,25 +47,15 @@ def valence_cap(
 
 
 @lru_cache(maxsize=None)
-def typical_valences(ve: int, shell: int) -> tuple[int, ...]:
-    """Neutral typical-valence ladder: start at the octet complement
-    ``8 - ve`` (clipped to the cap), step 2 — one lone pair exchanged for
-    one double bond — up to the neutral cap. S -> (2, 4, 6),
-    Cl -> (1, 3, 5, 7), N -> (3,). Heavy p-block inert-pair valences and
-    odd d-block valences are outside this ladder."""
-    cap = valence_cap(ve, shell, 0)
-    v0 = min(max(8 - ve, 0), cap)
-    return tuple(range(v0, cap + 1, 2))
-
-
-@lru_cache(maxsize=None)
 def effective_valences(ve: int, shell: int, charge: int) -> tuple[int, ...]:
-    """Typical valences for the charge-adjusted electron count.
+    """Typical-valence ladder for the charge-adjusted electron count.
 
-    A formal charge changes the electron count used to derive the neutral
-    valence ladder: N+ has 5-1=4 electrons and therefore the carbon-like
-    valence 4; O+ has 6-1=5 and the nitrogen-like valence 3. The
-    charge-aware cap remains a hard upper bound.
+    Start at the octet complement of ``ve - charge`` (clipped to the cap),
+    then step by two — one lone pair exchanged for one double bond. N+ has
+    a carbon-like valence 4; O+ has a nitrogen-like valence 3. Neutral S
+    gives (2, 4, 6), and neutral Cl gives (1, 3, 5, 7).
     """
-    cap = valence_cap(ve, shell, charge)
-    return tuple(v for v in typical_valences(ve - charge, shell) if v <= cap)
+    electrons = ve - charge
+    cap = valence_cap(electrons, shell, 0)
+    lowest = min(max(8 - electrons, 0), cap)
+    return tuple(range(lowest, cap + 1, 2))

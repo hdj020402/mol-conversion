@@ -11,7 +11,7 @@ from .config import PerceptionConfig
 from .electrons import electronic_best
 from .scoring import Scorer
 from .state import MoleculeFacts, PerceptionState
-from .utils import bo_sum, degrees
+from .utils import bo_sum, degrees, effective_valences
 
 
 @dataclass
@@ -117,10 +117,16 @@ def _state_key(scorer: Scorer, state: PerceptionState) -> tuple[float, int, byte
 
 
 def _ladder_excess(scorer: Scorer, state: PerceptionState) -> int:
-    """Valence above the lowest neutral ladder rung; score ties only."""
+    """Valence above the lowest charge-aware ladder rung; ties only."""
     bo_sums = bo_sum(scorer.facts.edges, state.bond_orders, scorer.n)
     valence = bo_sums + state.radicals
-    lowest = np.array([t[0] for t in scorer.typical], dtype=np.int64)
+    lowest = np.array(
+        [
+            effective_valences(int(v), int(shell), int(q))[0]
+            for v, shell, q in zip(scorer.ve, scorer.shells, state.charges)
+        ],
+        dtype=np.int64,
+    )
     return int(np.maximum(valence - lowest, 0).sum())
 
 

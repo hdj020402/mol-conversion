@@ -77,14 +77,9 @@ def _local_costs(
     """
     costs: list[list[float]] = []
     for a, atom_options in enumerate(options):
-        v = int(facts.valence_electrons[a])
-        shell = int(facts.shells[a])
-        b = int(bo_sums[a])
         chi = float(facts.electronegativity[a])
         atom_costs: list[float] = []
         for q, rad in atom_options:
-            eff = effective_valences(v, shell, q)
-            gap = min(abs(b + rad - valence) for valence in eff)
             cost = (
                 scoring.formal_charge_weight * q * q
                 + scoring.charged_atoms_weight * (q != 0)
@@ -93,7 +88,6 @@ def _local_costs(
                     max(-q, 0) * max(scoring.chi_hi - chi, 0.0)
                     + max(q, 0) * max(chi - scoring.chi_lo, 0.0)
                 )
-                + scoring.valence_error_weight * gap**3
                 + scoring.radical_weight * ((rad + 1) // 2)
             )
             atom_costs.append(float(cost))

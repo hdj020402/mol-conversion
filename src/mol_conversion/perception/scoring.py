@@ -13,8 +13,6 @@ charged_atoms                 10     charged-site count (bonded
                                      opposite-sign pairs fold to one
                                      polar bond)
 electronegativity              1     charge on the wrong element
-valence_error                  6     cubic distance to the nearest
-                                     reachable valence
 radical                       20     ceil(rad/2) per atom
 =========================  ========  =====================================
 
@@ -33,13 +31,7 @@ import numpy as np
 
 from .config import ScoringConfig
 from .state import MoleculeFacts, PerceptionState
-from .utils import (
-    bo_sum,
-    effective_valences,
-    nonbonding,
-    typical_valences,
-    valence_cap,
-)
+from .utils import bo_sum, nonbonding, valence_cap
 
 
 def _polar_pairs(q: np.ndarray, edge_u: np.ndarray, edge_v: np.ndarray) -> int:
@@ -69,11 +61,6 @@ class Scorer:
         self.edge_v = facts.edges[:, 1].astype(np.int64)
 
         self.shells = facts.shells
-
-        self.typical = [
-            typical_valences(int(v), int(sh))
-            for v, sh in zip(facts.valence_electrons, facts.shells)
-        ]
 
         self.chi_lo = cfg.chi_lo
         self.chi_hi = cfg.chi_hi
@@ -115,12 +102,9 @@ class Scorer:
         cfg = self.cfg
         q = state.charges
         rad = state.radicals
-        bo = state.bond_orders
 
         atom_units, global_units = self._violation_units(state)
         violation_units = atom_units + global_units
-
-        bond_sums = bo_sum(self.facts.edges, bo, self.n)
 
         charged_sites = int((q != 0).sum()) - _polar_pairs(q, self.edge_u, self.edge_v)
 
@@ -131,18 +115,11 @@ class Scorer:
             chi - self.chi_lo, 0, None
         )
 
-        valence_error = 0
-        for i, total in enumerate(bond_sums + rad):
-            eff = effective_valences(int(self.ve[i]), int(self.shells[i]), int(q[i]))
-            gap = min(abs(int(total) - a) for a in eff)
-            valence_error += gap**3
-
         return {
             "violation": cfg.violation_weight * violation_units**2,
             "formal_charge": cfg.formal_charge_weight * float(np.square(q).sum()),
             "charged_atoms": cfg.charged_atoms_weight * charged_sites,
             "electronegativity": cfg.electronegativity_weight * float(en_cost.sum()),
-            "valence_error": cfg.valence_error_weight * valence_error,
             "radical": cfg.radical_weight * float(np.ceil(rad / 2.0).sum()),
         }
 
