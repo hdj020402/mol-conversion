@@ -44,6 +44,10 @@ def enumerate_top_matchings(
 ) -> list[tuple[int, ...]]:
     """Enumerate slot-capacity matchings by weight, then pair count.
 
+    An edge occurs at most twice: the initial sigma bond plus two pi bonds
+    gives the maximum supported bond order of three. Atomic slot counts are
+    otherwise unrestricted by this per-edge limit.
+
     ``k=None`` exhausts the matching space. An integer returns at most k
     weighted results, with the empty all-single-bond matching additionally
     retained when the weighted prefix does not reach it.
@@ -61,19 +65,23 @@ def enumerate_top_matchings(
     def greedy(forced: tuple[int, ...], banned: int | None) -> tuple[int, ...]:
         remaining = capacity.copy()
         out = list(forced)
+        used = np.zeros(facts.n_bonds, dtype=np.int64)
         for e in forced:
             i, j = facts.edges[e]
             remaining[i] -= 1
             remaining[j] -= 1
+            used[e] += 1
         for edge in candidate_edges:
             e = int(edge)
             if e == banned:
                 continue
             i, j = facts.edges[e]
-            while remaining[i] > 0 and remaining[j] > 0:
-                remaining[i] -= 1
-                remaining[j] -= 1
-                out.append(e)
+            count = min(2 - used[e], remaining[i], remaining[j])
+            if count <= 0:
+                continue
+            remaining[i] -= count
+            remaining[j] -= count
+            out.extend([e] * count)
         return tuple(sorted(out))
 
     def weight(matching: tuple[int, ...]) -> float:

@@ -549,6 +549,15 @@ class TestSearchInternals:
         assert len(matchings) == len(set(matchings))
         assert all(len(m) <= 4 for m in matchings)
 
+    def test_matching_caps_each_bond_at_three_without_limiting_atomic_slots(self):
+        facts = _edge_facts(np.array([[0, 1]], dtype=np.int64))
+        slots = np.full(2, 5, dtype=np.int64)
+        assert enumerate_top_matchings(facts, np.array([0.5]), slots, k=None) == [
+            (0, 0),
+            (0,),
+            (),
+        ]
+
     def test_matching_without_pi_slots_is_empty(self):
         facts = _edge_facts(np.array([[0, 1]], dtype=np.int64))
         assert enumerate_top_matchings(
