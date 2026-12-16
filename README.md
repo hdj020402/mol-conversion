@@ -7,6 +7,7 @@ Supports 8 input and 9 output formats with dual bond-perception backends
 ## Features
 
 - **MolecularReader** — read any format into `Chem.Mol` (XYZ with charge-aware bond perception)
+- **XYZ perception fallback** — `DetermineBonds` fast path + scoring-function optimiser for open-shell / non-standard-valence structures (nitrenes, radicals, zwitterions) that make RDKit raise
 - **MemoryConverter** — write `Chem.Mol` to any format (auto-routes PDB/MOL2/CIF through Open Babel)
 - **GCN encoding** — three-level hierarchical atom encodings (GCN0/1/2)
 - **Dual-backend log control** — set app and library log levels independently
@@ -81,6 +82,24 @@ encoder.encodings  # => {"gcn0": [...], "gcn1": [...], "gcn2": [...]}
 
 See [docs/backend_comparison.md](docs/backend_comparison.md) for algorithm details.
 
+### XYZ Perception Fallback (v0.6)
+
+Structures with open shells or non-standard valences (nitrenes, imine radicals, carbenes, zwitterions) make `DetermineBonds` raise — the RDKit backend now falls back to a self-contained perception optimiser (`mol_conversion.perception`) instead of propagating the error:
+
+```python
+from mol_conversion import MolecularReader
+
+# acyl nitrene C4H3NO2 — DetermineBonds raises, perception returns
+# C(=O)C([N])=O with the nitrene diradical on N
+mol = MolecularReader.read(nitrene_xyz, "xyz")
+
+# direct use with charge / multiplicity constraints
+from mol_conversion.perception import perceive
+mol = perceive(skeleton_mol, charge=0, multiplicity=3)  # O2 triplet
+```
+
+The optimiser searches an explicit electron-ledger state space (pi pairing / lone pair / radical / charge) with a vectorised scoring function — every assignment is auditable. 25/25 hard structures from the shared regression set read without exceptions with composition preserved. Design details and deviations from the reference spec: [docs/perception-notes.md](docs/perception-notes.md).
+
 ### Log Level
 
 ```python
@@ -104,7 +123,7 @@ MolecularReader.read(mol_str, fmt, backend="rdkit",
 
 | Format | Identifier | Notes |
 | ------ | ---------- | ----- |
-| XYZ | `"xyz"` | Bond perception via `DetermineBonds` |
+| XYZ | `"xyz"` | `DetermineBonds` + perception fallback |
 | SMILES | `"smi"` | |
 | InChI | `"inchi"` | |
 | SDF | `"sdf"` | |

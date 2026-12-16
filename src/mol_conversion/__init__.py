@@ -13,7 +13,7 @@ Features:
 - Multi-frame XYZ parsing
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __author__ = "Dejun Hu"
 __email__ = "hudejun2002@gmail.com"
 __license__ = "MIT"

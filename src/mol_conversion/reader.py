@@ -129,10 +129,17 @@ def _read_xyz(
             raise ValueError(
                 "RDKit could not parse the XYZ block (invalid element or format)"
             )
-        rdDetermineBonds.DetermineBonds(
-            mol, charge=charge, maxIterations=max_iterations,
-        )
-        return mol
+        try:
+            rdDetermineBonds.DetermineBonds(
+                mol, charge=charge, maxIterations=max_iterations,
+            )
+            return mol
+        except (ValueError, RuntimeError) as exc:
+            logger.info(
+                "DetermineBonds failed (%s); falling back to the "
+                "perception optimizer", exc,
+            )
+            return _perceive_xyz(mol, charge)
 
     elif backend == "openbabel":
         mol = pybel.readstring("xyz", xyz_str)
@@ -165,6 +172,20 @@ def _read_xyz(
                     obmol.GetAtom(atom.GetIdx() + 1).SetFormalCharge(fc)
             obmol.SetTotalCharge(total_charge)
         return _ob_mol_to_rdkit(mol)
+
+
+def _perceive_xyz(mol: Chem.Mol, charge: int) -> Chem.Mol:
+    """Fallback path: DetermineConnectivity + perception optimizer.
+
+    ``DetermineBonds`` solves nothing for open-shell / non-standard
+    valence structures and raises; the perception subpackage assigns
+    bond orders, formal charges and radical electrons by minimising an
+    explicit scoring function over the electron-ledger state space.
+    """
+    from .perception import perceive
+
+    rdDetermineBonds.DetermineConnectivity(mol)
+    return perceive(mol, charge=charge)
 
 
 def _read_rdkit(mol_str: str, fmt: str) -> Chem.Mol:
